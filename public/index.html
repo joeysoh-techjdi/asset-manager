@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Asset Management</title>
+    <link rel="stylesheet" href="styles.css" />
+    <script src="app.js" defer></script>
+  </head>
+  <body>
+    <header class="page-header">
+      <h1>Asset Management</h1>
+      <button type="button" id="add-button" class="btn btn-primary">
+        + Add new
+      </button>
+    </header>
+
+    <main>
+      <p id="page-error" class="error page-error" role="alert" hidden></p>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th scope="col" class="col-id">ID</th>
+              <th scope="col">Serial number</th>
+              <th scope="col">Category</th>
+              <th scope="col">Brand</th>
+              <th scope="col">Location</th>
+              <th scope="col">Description</th>
+              <th scope="col" class="col-actions">Actions</th>
+            </tr>
+          </thead>
+          <tbody id="assets-body">
+            <tr>
+              <td colspan="7" class="message-row">Loading…</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </main>
+
+    <dialog id="asset-dialog" aria-labelledby="dialog-title">
+      <!-- novalidate: app.js checks the fields itself (blank or spaces-only
+           counts as empty) and shows every problem at once, next to its field. -->
+      <form id="asset-form" method="dialog" novalidate>
+        <h2 id="dialog-title">Add asset</h2>
+
+        <div class="fields">
+          <label for="serialNumber">
+            Serial number <span class="required" aria-hidden="true">*</span>
+          </label>
+          <div class="control">
+            <input
+              id="serialNumber"
+              name="serialNumber"
+              required
+              maxlength="100"
+              autocomplete="off"
+              aria-describedby="serialNumber-error"
+            />
+            <p id="serialNumber-error" class="error field-error" hidden></p>
+          </div>
+
+          <label for="categoryCode">
+            Category <span class="required" aria-hidden="true">*</span>
+          </label>
+          <div class="control">
+            <select
+              id="categoryCode"
+              name="categoryCode"
+              required
+              aria-describedby="categoryCode-error"
+            >
+              <option value="">Select a category…</option>
+            </select>
+            <p id="categoryCode-error" class="error field-error" hidden></p>
+          </div>
+
+          <label for="brand">
+            Brand <span class="required" aria-hidden="true">*</span>
+          </label>
+          <div class="control">
+            <input
+              id="brand"
+              name="brand"
+              required
+              maxlength="100"
+              aria-describedby="brand-error"
+            />
+            <p id="brand-error" class="error field-error" hidden></p>
+          </div>
+
+          <label for="location">
+            Location <span class="required" aria-hidden="true">*</span>
+          </label>
+          <div class="control">
+            <input
+              id="location"
+              name="location"
+              required
+              maxlength="100"
+              aria-describedby="location-error"
+            />
+            <p id="location-error" class="error field-error" hidden></p>
+          </div>
+
+          <label for="description">Description</label>
+          <div class="control">
+            <input
+              id="description"
+              name="description"
+              maxlength="500"
+              aria-describedby="description-error"
+            />
+            <p id="description-error" class="error field-error" hidden></p>
+          </div>
+        </div>
+
+        <p id="form-error" class="error form-error" role="alert" hidden></p>
+
+        <div class="dialog-actions">
+          <button type="button" id="cancel-button" class="btn">Cancel</button>
+          <button type="submit" id="save-button" class="btn btn-primary">
+            Save
+          </button>
+        </div>
+      </form>
+    </dialog>
+  </body>
+</html>

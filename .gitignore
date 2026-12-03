@@ -1,0 +1,24 @@
+# dependencies and build output
+node_modules/
+dist/
+coverage/
+*.tsbuildinfo
+
+# Playwright results and report (npm run test:ui)
+test-results/
+playwright-report/
+
+# runtime database (see plan.md)
+data/
+*.sqlite
+
+# logs and local env
+*.log
+.env
+.env.*
+
+# editors / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
