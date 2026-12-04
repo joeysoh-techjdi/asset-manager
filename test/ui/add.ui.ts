@@ -1,21 +1,32 @@
 // The Add dialog: the empty form, checks before saving, saving, and errors.
 
 import {
+  CATEGORY,
   DEFAULT_CATEGORIES,
   EMPTY_ROW,
+  GRACE,
+  HOLDER_PLACEHOLDER,
+  HQ_FLOOR_2,
+  HQ_FLOOR_3,
   LAPTOP,
   MONITOR,
   PLACEHOLDER,
+  at,
   expect,
   expectNoWrites,
   holdRequests,
+  lentTo,
   rowOf,
   test,
 } from './fixtures.js';
 
-const DEFAULT_OPTIONS = [
-  PLACEHOLDER,
-  ...DEFAULT_CATEGORIES.map((c) => `${c.name} (${c.code})`),
+const DEFAULT_OPTIONS = [PLACEHOLDER, ...DEFAULT_CATEGORIES.map((c) => c.name)];
+/** "Held by" with the standard locations and employee. */
+const HOLDER_OPTIONS = [
+  HOLDER_PLACEHOLDER,
+  HQ_FLOOR_2.description,
+  HQ_FLOOR_3.description,
+  GRACE.name,
 ];
 
 test.describe('opening', () => {
@@ -29,12 +40,13 @@ test.describe('opening', () => {
       ui.serialNumber,
       ui.category,
       ui.brand,
-      ui.location,
+      ui.holder,
       ui.description,
     ]) {
       await expect(field).toHaveValue('');
     }
     await expect(ui.categoryOptions).toHaveText(DEFAULT_OPTIONS);
+    await expect(ui.holderOptions).toHaveText(HOLDER_OPTIONS);
     await expect(ui.save).toBeEnabled();
     await expect(ui.formError).toBeHidden();
   });
@@ -44,18 +56,80 @@ test.describe('opening', () => {
     ui,
   }) => {
     await ui.goto();
-    await api.createCategory({ code: 'KBD', name: 'Keyboard' });
-    await api.renameCategory('LAP', 'Notebook');
+    const keyboard = await api.createCategory('Keyboard');
+    await api.renameCategory(CATEGORY.Laptop, 'Notebook');
     await ui.openAdd();
     // Sorted by name.
     await expect(ui.categoryOptions).toHaveText([
       PLACEHOLDER,
-      'Desktop (DSK)',
-      'Keyboard (KBD)',
-      'Monitor (MON)',
-      'Notebook (LAP)',
-      'Phone (PHN)',
-      'Printer (PRN)',
+      'Desktop',
+      'Keyboard',
+      'Monitor',
+      'Notebook',
+      'Phone',
+      'Printer',
+    ]);
+    await expect(
+      ui.category.locator('option', { hasText: 'Keyboard' }),
+    ).toHaveAttribute('value', String(keyboard.categoryId));
+  });
+
+  test('offers the locations, then the employees, in groups', async ({
+    api,
+    ui,
+  }) => {
+    await ui.goto();
+    // Added after the page loaded; two employees share a name.
+    const store = await api.createLocation('IT Store Room');
+    const danielA = await api.createEmployee('Daniel Tan');
+    const danielB = await api.createEmployee('Daniel Tan');
+    await ui.openAdd();
+
+    await expect(ui.holder.locator('optgroup')).toHaveCount(2);
+    const group = (label: string) =>
+      ui.holder.locator(`optgroup[label="${label}"] option`);
+    // Each sorted as the API sorts it; the IDs tell the two Daniels apart.
+    await expect(group('Locations')).toHaveText([
+      'HQ Floor 2',
+      'HQ Floor 3',
+      'IT Store Room',
+    ]);
+    await expect(group('Employees (on loan)')).toHaveText([
+      `Daniel Tan (ID ${danielA.employeeId})`,
+      `Daniel Tan (ID ${danielB.employeeId})`,
+      'Grace Okafor',
+    ]);
+    await expect(
+      ui.holder.locator('option', { hasText: 'IT Store Room' }),
+    ).toHaveAttribute('value', `location:${store.locationId}`);
+    await expect(
+      ui.holder.locator('option', { hasText: 'Grace Okafor' }),
+    ).toHaveAttribute('value', `employee:${GRACE.employeeId}`);
+  });
+
+  test('leaves out an empty group, and says when there is nothing to choose', async ({
+    page,
+    ui,
+  }) => {
+    await page.route('**/api/employees', (route) =>
+      route.fulfill({ json: [] }),
+    );
+    await ui.goto();
+    await ui.openAdd();
+    await expect(ui.holder.locator('optgroup')).toHaveCount(1);
+    await expect(ui.holderOptions).toHaveText([
+      HOLDER_PLACEHOLDER,
+      'HQ Floor 2',
+      'HQ Floor 3',
+    ]);
+    await ui.cancel.click();
+
+    await page.route('**/api/locations', (route) =>
+      route.fulfill({ json: [] }),
+    );
+    await ui.openAdd();
+    await expect(ui.holderOptions).toHaveText([
+      'None yet: add a location on the Admin page',
     ]);
   });
 
@@ -76,6 +150,25 @@ test.describe('opening', () => {
     );
   });
 
+  test('says so in the dialog when the locations and employees cannot be loaded', async ({
+    page,
+    ui,
+  }) => {
+    await ui.goto();
+    await page.route('**/api/employees', (route) =>
+      route.fulfill({
+        status: 500,
+        json: { statusCode: 500, message: 'Employees are unavailable' },
+      }),
+    );
+    await ui.openAdd();
+    await expect(ui.formError).toHaveText(
+      'Could not load locations and employees. Employees are unavailable',
+    );
+    // The categories still load.
+    await expect(ui.categoryOptions).toHaveText(DEFAULT_OPTIONS);
+  });
+
   test('opens with a clean form after errors, or after an edit', async ({
     api,
     page,
@@ -86,7 +179,10 @@ test.describe('opening', () => {
 
     // Field errors, then Esc.
     await ui.openAdd();
-    await ui.fillForm({ serialNumber: 'SN-UI-9', categoryCode: 'MON' });
+    await ui.fillForm({
+      serialNumber: 'SN-UI-9',
+      categoryId: CATEGORY.Monitor,
+    });
     await ui.save.click();
     await expect(ui.fieldError('brand')).toBeVisible();
     await page.keyboard.press('Escape');
@@ -109,7 +205,7 @@ test.describe('opening', () => {
       ui.serialNumber,
       ui.category,
       ui.brand,
-      ui.location,
+      ui.holder,
       ui.description,
     ]) {
       await expect(field).toHaveValue('');
@@ -117,9 +213,9 @@ test.describe('opening', () => {
     }
     expect(await ui.fieldErrors()).toEqual({
       serialNumber: null,
-      categoryCode: null,
+      categoryId: null,
       brand: null,
-      location: null,
+      holder: null,
       description: null,
     });
     await expect(ui.formError).toBeHidden();
@@ -141,9 +237,9 @@ test.describe('checks before saving', () => {
       .poll(() => ui.fieldErrors())
       .toEqual({
         serialNumber: 'Serial number is required.',
-        categoryCode: 'Choose a category.',
+        categoryId: 'Choose a category.',
         brand: 'Brand is required.',
-        location: 'Location is required.',
+        holder: 'Choose a location or an employee.',
         description: null,
       });
     // Each required field is marked invalid and described by its message.
@@ -155,9 +251,9 @@ test.describe('checks before saving', () => {
     await expect(ui.category).toHaveAccessibleDescription('Choose a category.');
     await expect(ui.brand).toHaveAttribute('aria-invalid', 'true');
     await expect(ui.brand).toHaveAccessibleDescription('Brand is required.');
-    await expect(ui.location).toHaveAttribute('aria-invalid', 'true');
-    await expect(ui.location).toHaveAccessibleDescription(
-      'Location is required.',
+    await expect(ui.holder).toHaveAttribute('aria-invalid', 'true');
+    await expect(ui.holder).toHaveAccessibleDescription(
+      'Choose a location or an employee.',
     );
     await expect(ui.description).not.toHaveAttribute('aria-invalid');
 
@@ -179,15 +275,15 @@ test.describe('checks before saving', () => {
 
     await ui.fillForm({
       serialNumber: '   ',
-      categoryCode: 'LAP',
+      categoryId: CATEGORY.Laptop,
       brand: 'Dell',
-      location: 'HQ Floor 2',
+      ...at(HQ_FLOOR_2),
     });
     expect(await ui.fieldErrors()).toEqual({
       serialNumber: 'Serial number is required.',
-      categoryCode: null,
+      categoryId: null,
       brand: null,
-      location: null,
+      holder: null,
       description: null,
     });
     await expect(ui.brand).not.toHaveAttribute('aria-invalid');
@@ -204,16 +300,14 @@ test.describe('checks before saving', () => {
     await ui.goto();
     await ui.openAdd();
     await ui.save.click();
-    await ui.category.selectOption('LAP');
-    await expect(ui.fieldError('categoryCode')).toBeHidden();
+    await ui.category.selectOption({ label: 'Laptop' });
+    await expect(ui.fieldError('categoryId')).toBeHidden();
 
     // Back to the placeholder: no message until the next Save.
     await ui.category.selectOption('');
-    await expect(ui.fieldError('categoryCode')).toBeHidden();
+    await expect(ui.fieldError('categoryId')).toBeHidden();
     await ui.save.click();
-    await expect(ui.fieldError('categoryCode')).toHaveText(
-      'Choose a category.',
-    );
+    await expect(ui.fieldError('categoryId')).toHaveText('Choose a category.');
   });
 
   test('stops typing at each field’s maximum length', async ({ ui }) => {
@@ -221,11 +315,9 @@ test.describe('checks before saving', () => {
     await ui.openAdd();
     await ui.serialNumber.fill('S'.repeat(101));
     await ui.brand.fill('B'.repeat(101));
-    await ui.location.fill('L'.repeat(101));
     await ui.description.fill('D'.repeat(501));
     await expect(ui.serialNumber).toHaveValue('S'.repeat(100));
     await expect(ui.brand).toHaveValue('B'.repeat(100));
-    await expect(ui.location).toHaveValue('L'.repeat(100));
     await expect(ui.description).toHaveValue('D'.repeat(500));
   });
 
@@ -236,11 +328,11 @@ test.describe('checks before saving', () => {
   }) => {
     await ui.goto();
     await ui.openAdd();
-    await ui.category.selectOption('LAP');
+    await ui.category.selectOption({ label: 'Laptop' });
+    await ui.holder.selectOption({ label: 'HQ Floor 2' });
     // Typing stops at the limit, so set the values the way a script could.
     await ui.setByScript('serialNumber', 'S'.repeat(101));
     await ui.setByScript('brand', 'B'.repeat(101));
-    await ui.setByScript('location', 'L'.repeat(101));
     await ui.setByScript('description', 'D'.repeat(501));
     await ui.save.click();
 
@@ -248,9 +340,9 @@ test.describe('checks before saving', () => {
       .poll(() => ui.fieldErrors())
       .toEqual({
         serialNumber: 'Serial number must be 100 characters or fewer.',
-        categoryCode: null,
+        categoryId: null,
         brand: 'Brand must be 100 characters or fewer.',
-        location: 'Location must be 100 characters or fewer.',
+        holder: null,
         description: 'Description must be 500 characters or fewer.',
       });
     await expectNoWrites(page, writes);
@@ -263,9 +355,9 @@ test.describe('saving', () => {
     await ui.openAdd();
     await ui.fillForm({
       serialNumber: '  SN-UI-1 ',
-      categoryCode: 'LAP',
+      categoryId: CATEGORY.Laptop,
       brand: ' Dell',
-      location: 'HQ Floor 2  ',
+      ...at(HQ_FLOOR_2),
       description: '  Latitude 7440 ',
     });
     await ui.save.click();
@@ -273,8 +365,26 @@ test.describe('saving', () => {
 
     expect(writes).toEqual([{ call: 'POST /api/assets', body: LAPTOP }]);
     const [saved] = await api.assets();
-    expect(saved).toMatchObject(LAPTOP);
+    expect(saved).toMatchObject({ ...LAPTOP, holderName: 'HQ Floor 2' });
     await ui.expectRows([rowOf(saved)]);
+  });
+
+  test('lends the asset to an employee', async ({ api, ui, writes }) => {
+    await ui.goto();
+    await ui.openAdd();
+    await ui.fillForm(MONITOR);
+    await ui.holder.selectOption({ label: 'Grace Okafor' });
+    await ui.save.click();
+    await expect(ui.dialog).toBeHidden();
+
+    expect(writes[0].body).toEqual({
+      ...MONITOR,
+      ...lentTo(GRACE),
+      description: null,
+    });
+    const [saved] = await api.assets();
+    await ui.expectRows([rowOf(saved)]);
+    expect(rowOf(saved)[4]).toBe('Grace Okafor (on loan)');
   });
 
   test('values at the maximum length are saved', async ({ api, ui }) => {
@@ -282,9 +392,9 @@ test.describe('saving', () => {
     await ui.openAdd();
     await ui.fillForm({
       serialNumber: 'S'.repeat(100),
-      categoryCode: 'PRN',
+      categoryId: CATEGORY.Printer,
       brand: 'B'.repeat(100),
-      location: 'L'.repeat(100),
+      ...at(HQ_FLOOR_3),
       description: 'D'.repeat(500),
     });
     await ui.save.click();
@@ -311,7 +421,7 @@ test.describe('saving', () => {
     await ui.goto();
     await ui.openAdd();
     await ui.fillForm(LAPTOP);
-    await ui.location.press('Enter');
+    await ui.brand.press('Enter');
     await expect(ui.dialog).toBeHidden();
     expect(writes.map((w) => w.call)).toEqual(['POST /api/assets']);
     await expect(ui.tableRows).toHaveCount(1);
@@ -332,7 +442,7 @@ test.describe('saving', () => {
     await expect(ui.save).toBeDisabled();
     await expect(ui.save).toHaveAttribute('aria-busy', 'true');
     await ui.save.click({ force: true });
-    await ui.location.press('Enter');
+    await ui.brand.press('Enter');
     held.release();
 
     await expect(ui.dialog).toBeHidden();
@@ -387,14 +497,39 @@ test.describe('errors from the API', () => {
     api,
     ui,
   }) => {
-    await api.createCategory({ code: 'KBD', name: 'Keyboard' });
+    const keyboard = await api.createCategory('Keyboard');
     await ui.goto();
     await ui.openAdd();
-    await ui.fillForm({ ...MONITOR, categoryCode: 'KBD' });
-    await api.deleteCategory('KBD');
+    await ui.fillForm({ ...MONITOR, categoryId: keyboard.categoryId });
+    await api.deleteCategory(keyboard.categoryId);
     await ui.save.click();
 
-    await expect(ui.formError).toHaveText('Category KBD does not exist');
+    await expect(ui.formError).toHaveText('Category Keyboard has been deleted');
+    await expect(ui.dialog).toBeVisible();
+    expect(await api.assets()).toEqual([]);
+  });
+
+  test('shows the message when the location or employee was deleted after the dialog opened', async ({
+    api,
+    ui,
+  }) => {
+    const kiosk = await api.createLocation('Pop-up Kiosk');
+    const temp = await api.createEmployee('Temp Worker');
+    await ui.goto();
+    await ui.openAdd();
+    await ui.fillForm({ ...MONITOR, ...at(kiosk) });
+    await api.deleteLocation(kiosk.locationId);
+    await ui.save.click();
+    await expect(ui.formError).toHaveText(
+      'Location Pop-up Kiosk has been deleted',
+    );
+
+    await ui.fillForm(lentTo(temp));
+    await api.deleteEmployee(temp.employeeId);
+    await ui.save.click();
+    await expect(ui.formError).toHaveText(
+      'Employee Temp Worker has been deleted',
+    );
     await expect(ui.dialog).toBeVisible();
     expect(await api.assets()).toEqual([]);
   });
@@ -526,7 +661,7 @@ test.describe('closing', () => {
     for (const next of [
       ui.category,
       ui.brand,
-      ui.location,
+      ui.holder,
       ui.description,
       ui.cancel,
       ui.save,

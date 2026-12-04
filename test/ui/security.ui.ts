@@ -1,29 +1,47 @@
 // Text that looks like HTML is shown as text everywhere the page shows data:
 // nothing typed into a field, or stored through the API, becomes markup.
 
-import { LAPTOP, MONITOR, expect, test } from './fixtures.js';
+import {
+  CATEGORY,
+  LAPTOP,
+  MONITOR,
+  at,
+  expect,
+  test,
+  type Api,
+} from './fixtures.js';
 
 const MARKUP = {
   serialNumber: '<b>SN-1</b>',
   brand: '<img src=x onerror="window.__xss=1">',
-  location: '<script>window.__xss=1</script>',
   description: '<a href="#" onclick="window.__xss=1">link</a>',
 };
 const CATEGORY_NAME = '<i>Laptop</i>';
+const LOCATION_NAME = '<script>window.__xss=1</script>';
 const TAGS = 'a, b, i, img, script';
 
+/** An asset with markup in every field, its category and its location. */
+async function createMarkupAsset(api: Api) {
+  await api.renameCategory(CATEGORY.Laptop, CATEGORY_NAME);
+  const location = await api.createLocation(LOCATION_NAME);
+  return api.create({
+    ...MARKUP,
+    categoryId: CATEGORY.Laptop,
+    ...at(location),
+  });
+}
+
 test('shows markup in every column as text', async ({ api, page, ui }) => {
-  await api.renameCategory('LAP', CATEGORY_NAME);
-  const asset = await api.create({ ...MARKUP, categoryCode: 'LAP' });
+  const asset = await createMarkupAsset(api);
   await ui.goto();
 
   await ui.expectRows([
     [
       String(asset.assetId),
       MARKUP.serialNumber,
-      `${CATEGORY_NAME} (LAP)`,
+      CATEGORY_NAME,
       MARKUP.brand,
-      MARKUP.location,
+      LOCATION_NAME,
       MARKUP.description,
     ],
   ]);
@@ -32,18 +50,15 @@ test('shows markup in every column as text', async ({ api, page, ui }) => {
 });
 
 test('keeps markup unchanged in the Edit dialog', async ({ api, page, ui }) => {
-  await api.renameCategory('LAP', CATEGORY_NAME);
-  await api.create({ ...MARKUP, categoryCode: 'LAP' });
+  await createMarkupAsset(api);
   await ui.goto();
   await ui.openEdit(MARKUP.serialNumber);
 
   await expect(ui.serialNumber).toHaveValue(MARKUP.serialNumber);
   await expect(ui.brand).toHaveValue(MARKUP.brand);
-  await expect(ui.location).toHaveValue(MARKUP.location);
   await expect(ui.description).toHaveValue(MARKUP.description);
-  await expect(ui.category.locator('option:checked')).toHaveText(
-    `${CATEGORY_NAME} (LAP)`,
-  );
+  await expect(ui.category.locator('option:checked')).toHaveText(CATEGORY_NAME);
+  await expect(ui.holder.locator('option:checked')).toHaveText(LOCATION_NAME);
   await expect(ui.save, 'nothing has changed').toBeDisabled();
   await expect(ui.dialog.locator(TAGS)).toHaveCount(0);
   expect(await page.evaluate(() => '__xss' in window)).toBe(false);
@@ -72,7 +87,7 @@ test('shows markup in the delete messages as text', async ({
     serialNumber: MARKUP.serialNumber,
   });
   await ui.goto();
-  await api.update(asset, { location: 'Moved' });
+  await api.update(asset, { brand: 'Changed' });
   await ui.deleteButton(MARKUP.serialNumber).click();
 
   expect(confirms.messages).toEqual([`Delete asset ${MARKUP.serialNumber}?`]);

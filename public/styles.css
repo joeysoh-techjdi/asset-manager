@@ -65,9 +65,10 @@ body {
 .page-header {
   flex: none;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 1rem;
+  gap: 0.75rem 1rem;
   padding: 1rem 1.5rem;
   background: var(--surface);
   border-bottom: 1px solid var(--border);
@@ -76,6 +77,64 @@ body {
 .page-header h1 {
   margin: 0;
   font-size: 1.35rem;
+  font-weight: 600;
+}
+
+.header-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.6rem;
+}
+
+/* ------------------------------------------------------------ tabs (admin) */
+
+.tabs {
+  flex: none;
+  display: flex;
+  gap: 0.25rem;
+  padding: 0 1.5rem;
+  overflow-x: auto;
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+}
+
+.tabs a {
+  padding: 0.6rem 0.9rem;
+  margin-bottom: -1px; /* the current tab's line covers the border */
+  border-bottom: 2px solid transparent;
+  color: var(--muted);
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.tabs a:hover {
+  color: var(--text);
+}
+
+.tabs a[aria-current='page'] {
+  border-bottom-color: var(--primary);
+  color: var(--text);
+  font-weight: 600;
+}
+
+.tabs a:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
+}
+
+.section-header {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem 1rem;
+  margin-bottom: 1rem;
+}
+
+.section-header h2 {
+  margin: 0;
+  font-size: 1.1rem;
   font-weight: 600;
 }
 
@@ -90,7 +149,9 @@ main {
 /* ------------------------------------------------------------ buttons */
 
 .btn {
+  display: inline-block;
   font: inherit;
+  text-decoration: none; /* links styled as buttons */
   padding: 0.45rem 0.95rem;
   border: 1px solid var(--border);
   border-radius: var(--radius);
@@ -193,7 +254,8 @@ tbody tr:last-child td {
   font-variant-numeric: tabular-nums;
 }
 
-.col-description {
+.col-description,
+.col-text {
   min-width: 12rem;
   overflow-wrap: anywhere;
 }
@@ -310,6 +372,7 @@ dialog h2 {
 
 @media (max-width: 560px) {
   .page-header,
+  .tabs,
   main {
     padding-left: 1rem;
     padding-right: 1rem;

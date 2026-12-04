@@ -166,7 +166,7 @@ async function runChecks(appUrl, send) {
   const openAdd = async () => {
     await evaluate(`$('add-button').click()`);
     await waitFor(
-      `$('asset-dialog').open && $('categoryCode').options.length > 1`,
+      `$('asset-dialog').open && $('categoryId').options.length > 1`,
       'add dialog',
     );
   };
@@ -217,7 +217,7 @@ async function runChecks(appUrl, send) {
       f.dispatchEvent(new Event('change', { bubbles: true }));
     };
     window.errors = () => Object.fromEntries(
-      ['serialNumber', 'categoryCode', 'brand', 'location', 'description']
+      ['serialNumber', 'categoryId', 'brand', 'holder', 'description']
         .map((n) => [n, $(n + '-error').hidden ? null : $(n + '-error').textContent]));
     window.writes = () => __calls.filter((c) => c.method !== 'GET').map((c) => c.method + ' ' + c.url);
     window.lastWrite = () => __calls.filter((c) => c.method !== 'GET').at(-1);
@@ -231,6 +231,16 @@ async function runChecks(appUrl, send) {
     [EMPTY_ROW],
   ]);
 
+  // Where the assets can be: locations 1 and 2, and employee 1. The dialog
+  // loads them each time it opens.
+  for (const [path, body] of [
+    ['/locations', { description: 'HQ Floor 2' }],
+    ['/locations', { description: 'HQ Floor 3' }],
+    ['/employees', { name: 'Grace Okafor' }],
+  ]) {
+    await api('POST', path, body);
+  }
+
   // --- Add dialog, everything empty
   await openAdd();
   check(
@@ -241,14 +251,17 @@ async function runChecks(appUrl, send) {
   check('add: Save is enabled from the start', await saveDisabled(), false);
   check(
     'add: category drop-down lists the defaults',
-    await evaluate(`[...$('categoryCode').options].map((o) => o.textContent)`),
+    await evaluate(`[...$('categoryId').options].map((o) => o.textContent)`),
+    ['Select a category…', 'Desktop', 'Laptop', 'Monitor', 'Phone', 'Printer'],
+  );
+  check(
+    'add: "Held by" lists the locations, then the employees',
+    await evaluate(
+      `[...$('holder').querySelectorAll('optgroup')].map((g) => [g.label, ...[...g.children].map((o) => o.value + ' ' + o.textContent)])`,
+    ),
     [
-      'Select a category…',
-      'Desktop (DSK)',
-      'Laptop (LAP)',
-      'Monitor (MON)',
-      'Phone (PHN)',
-      'Printer (PRN)',
+      ['Locations', 'location:1 HQ Floor 2', 'location:2 HQ Floor 3'],
+      ['Employees (on loan)', 'employee:1 Grace Okafor'],
     ],
   );
   await save();
@@ -258,9 +271,9 @@ async function runChecks(appUrl, send) {
     await evaluate(`errors()`),
     {
       serialNumber: 'Serial number is required.',
-      categoryCode: 'Choose a category.',
+      categoryId: 'Choose a category.',
       brand: 'Brand is required.',
-      location: 'Location is required.',
+      holder: 'Choose a location or an employee.',
       description: null,
     },
   );
@@ -284,16 +297,16 @@ async function runChecks(appUrl, send) {
 
   // --- Spaces only count as empty; fixing a field clears its message as you type
   await evaluate(
-    `setField('serialNumber', '   '); setField('categoryCode', 'LAP'); setField('brand', 'Dell'); setField('location', 'HQ Floor 2')`,
+    `setField('serialNumber', '   '); setField('categoryId', '1'); setField('brand', 'Dell'); setField('holder', 'location:1')`,
   );
   check(
     'typing clears the messages of fixed fields only',
     await evaluate(`errors()`),
     {
       serialNumber: 'Serial number is required.',
-      categoryCode: null,
+      categoryId: null,
       brand: null,
-      location: null,
+      holder: null,
       description: null,
     },
   );
@@ -318,7 +331,7 @@ async function runChecks(appUrl, send) {
   await waitFor(`!$('asset-dialog').open`, 'dialog closes after save');
   await waitFor(`rows().length === 1 && rows()[0].length === 6`, 'row appears');
   check('new row in the table (values trimmed)', await evaluate(`rows()`), [
-    ['1', 'SN-UI-1', 'Laptop (LAP)', 'Dell', 'HQ Floor 2', 'Latitude 7440'],
+    ['1', 'SN-UI-1', 'Laptop', 'Dell', 'HQ Floor 2', 'Latitude 7440'],
   ]);
   check('exactly one POST sent', await evaluate(`writes()`), [
     'POST /api/assets',
@@ -327,7 +340,7 @@ async function runChecks(appUrl, send) {
   // --- API error shown in the dialog; Esc closes it
   await openAdd();
   await evaluate(
-    `setField('serialNumber', 'SN-UI-1'); setField('categoryCode', 'MON'); setField('brand', 'LG'); setField('location', 'HQ Floor 3')`,
+    `setField('serialNumber', 'SN-UI-1'); setField('categoryId', '3'); setField('brand', 'LG'); setField('holder', 'location:2')`,
   );
   await save();
   await waitFor(`!$('form-error').hidden`, 'API error shown');
@@ -354,9 +367,9 @@ async function runChecks(appUrl, send) {
   check(
     'edit: title and filled fields',
     await evaluate(
-      `[$('dialog-title').textContent, $('categoryCode').value, $('brand').value, $('location').value, $('description').value]`,
+      `[$('dialog-title').textContent, $('categoryId').value, $('brand').value, $('holder').value, $('description').value]`,
     ),
-    ['Edit asset', 'LAP', 'Dell', 'HQ Floor 2', 'Latitude 7440'],
+    ['Edit asset', '1', 'Dell', 'location:1', 'Latitude 7440'],
   );
   check(
     'edit: Save starts disabled, with a tooltip',
@@ -387,14 +400,22 @@ async function runChecks(appUrl, send) {
     await saveDisabled(),
     true,
   );
-  await evaluate(`setField('categoryCode', 'MON')`);
+  await evaluate(`setField('categoryId', '3')`);
   check(
     'edit: changing the category enables Save',
     await saveDisabled(),
     false,
   );
   await evaluate(
-    `setField('categoryCode', 'LAP'); setField('description', '')`,
+    `setField('categoryId', '1'); setField('holder', 'employee:1')`,
+  );
+  check(
+    'edit: lending it to an employee enables Save',
+    await saveDisabled(),
+    false,
+  );
+  await evaluate(
+    `setField('holder', 'location:1'); setField('description', '')`,
   );
   check(
     'edit: clearing the description is a change',
@@ -406,7 +427,7 @@ async function runChecks(appUrl, send) {
   // --- Edit with a stale version
   await openEdit();
   const other = await api('PATCH', '/assets/1', {
-    location: 'Changed elsewhere',
+    brand: 'Changed elsewhere',
     version: 1,
   });
   check(
@@ -414,7 +435,7 @@ async function runChecks(appUrl, send) {
     [other.status, other.body.version],
     [200, 2],
   );
-  await evaluate(`setField('location', 'My change')`);
+  await evaluate(`setField('brand', 'My change')`);
   await save();
   await waitFor(`!$('form-error').hidden`, 'conflict message');
   check(
@@ -433,17 +454,17 @@ async function runChecks(appUrl, send) {
     true,
   );
   await waitFor(
-    `rows()[0] && rows()[0][4] === 'Changed elsewhere'`,
+    `rows()[0] && rows()[0][3] === 'Changed elsewhere'`,
     'table refreshed in background',
   );
   check(
     'stale edit: table refreshed with the other change',
-    await evaluate(`rows()[0][4]`),
+    await evaluate(`rows()[0][3]`),
     'Changed elsewhere',
   );
   check(
     'stale edit: server kept the other change',
-    (await api('GET', '/assets/1')).body.location,
+    (await api('GET', '/assets/1')).body.brand,
     'Changed elsewhere',
   );
   await shot('3-version-conflict');
@@ -453,21 +474,29 @@ async function runChecks(appUrl, send) {
   await openEdit();
   check(
     'reopened edit shows the latest data',
-    await evaluate(`$('location').value`),
+    await evaluate(`$('brand').value`),
     'Changed elsewhere',
   );
-  await evaluate(`setField('location', 'My change')`);
+  await evaluate(
+    `setField('brand', 'My change'); setField('holder', 'employee:1')`,
+  );
   await save();
   await waitFor(`!$('asset-dialog').open`, 'dialog closes after edit');
-  await waitFor(`rows()[0] && rows()[0][4] === 'My change'`, 'row updated');
+  await waitFor(`rows()[0] && rows()[0][3] === 'My change'`, 'row updated');
   check('retry: PATCH body', await evaluate(`JSON.parse(lastWrite().body)`), {
     serialNumber: 'SN-UI-1',
-    categoryCode: 'LAP',
-    brand: 'Dell',
-    location: 'My change',
+    categoryId: 1,
+    brand: 'My change',
+    holderType: 'employee',
+    holderId: 1,
     description: 'Latitude 7440',
     version: 2,
   });
+  check(
+    'retry: the row shows the employee, on loan',
+    await evaluate(`rows()[0][4]`),
+    'Grace Okafor (on loan)',
+  );
   check(
     'retry: server is at version 3',
     (await api('GET', '/assets/1')).body.version,
@@ -502,9 +531,10 @@ async function runChecks(appUrl, send) {
   const markup = '<img src=x onerror="window.__xss=1">';
   const xss = await api('POST', '/assets', {
     serialNumber: 'SN-XSS',
-    categoryCode: 'PHN',
+    categoryId: 4,
     brand: markup,
-    location: 'HQ',
+    holderType: 'location',
+    holderId: 1,
   });
   await evaluate(`loadAssets()`);
   await waitFor(`rows().length === 2`, 'second row');
@@ -525,7 +555,7 @@ async function runChecks(appUrl, send) {
   // --- Delete with a stale version
   const loaded = (await api('GET', '/assets/1')).body;
   await api('PATCH', '/assets/1', {
-    location: 'Moved by someone else',
+    brand: 'Changed by someone else',
     version: loaded.version,
   });
   await clickDelete();
@@ -542,8 +572,8 @@ async function runChecks(appUrl, send) {
   );
   check(
     'stale delete: the row is still there, with the other change',
-    await evaluate(`rows()[0][4]`),
-    'Moved by someone else',
+    await evaluate(`rows()[0][3]`),
+    'Changed by someone else',
   );
   check(
     'stale delete: the server still has it',

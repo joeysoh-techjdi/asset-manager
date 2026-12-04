@@ -1,17 +1,22 @@
-// Synthetic assets for trying out the app. seed.ts saves them: `npm run seed`.
+// Synthetic locations, employees and assets for trying out the app. seed.ts
+// saves them: `npm run seed`.
 //
 // Each asset is a plausible device: a brand and model that fit its category, a
 // serial number in that brand's style, and a description built from the model.
-// Its location is usually a place, but laptops and phones in particular are
-// often out on loan, and then the location is the person's name.
+// It is usually at a location, but laptops and phones in particular are often
+// on loan to an employee.
+
+import { HolderType } from '../assets/entities/asset.entity.js';
 
 export type Random = () => number;
 
+/** What CreateAssetDto takes. */
 export interface SeedAsset {
   serialNumber: string;
-  categoryCode: string;
+  categoryId: number;
   brand: string;
-  location: string;
+  holderType: HolderType;
+  holderId: number;
   description: string | null;
 }
 
@@ -30,9 +35,24 @@ interface CategoryPlan {
   details: string[];
 }
 
-/** What each default category holds. Other categories are not used. */
+/** A category as the API returns it. */
+export interface SeedCategory {
+  categoryId: number;
+  name: string;
+}
+
+/** The locations and employees that can hold the assets, as the API returns them. */
+export interface SeedHolders {
+  locations: readonly { locationId: number; description: string }[];
+  employees: readonly { employeeId: number; name: string }[];
+}
+
+/**
+ * What each default category holds, by the category's name. Other categories,
+ * and default ones that have been renamed, are not used.
+ */
 const PLANS: Record<string, CategoryPlan> = {
-  LAP: {
+  Laptop: {
     weight: 35,
     loanRate: 0.45,
     models: [
@@ -52,7 +72,7 @@ const PLANS: Record<string, CategoryPlan> = {
       '32 GB RAM, 1 TB SSD',
     ],
   },
-  DSK: {
+  Desktop: {
     weight: 12,
     loanRate: 0.05,
     models: [
@@ -64,7 +84,7 @@ const PLANS: Record<string, CategoryPlan> = {
     ],
     details: ['16 GB RAM, 512 GB SSD', '32 GB RAM, 1 TB SSD'],
   },
-  MON: {
+  Monitor: {
     weight: 25,
     loanRate: 0.1,
     models: [
@@ -77,7 +97,7 @@ const PLANS: Record<string, CategoryPlan> = {
     ],
     details: ['USB-C', 'with stand', 'wall mounted'],
   },
-  PHN: {
+  Phone: {
     weight: 20,
     loanRate: 0.6,
     models: [
@@ -89,7 +109,7 @@ const PLANS: Record<string, CategoryPlan> = {
     ],
     details: ['128 GB', '256 GB'],
   },
-  PRN: {
+  Printer: {
     weight: 8,
     loanRate: 0,
     models: [
@@ -118,7 +138,8 @@ const SERIAL_STYLES: Record<string, { prefix: string; length: number }> = {
   Samsung: { prefix: 'R5', length: 9 },
 };
 
-export const PLACES: readonly string[] = [
+/** Descriptions of the synthetic locations. */
+export const LOCATIONS: readonly string[] = [
   'HQ Floor 1',
   'HQ Floor 2',
   'HQ Floor 3',
@@ -137,8 +158,8 @@ export const PLACES: readonly string[] = [
   'Branch Office South',
 ];
 
-/** Made-up people who borrow assets. One person can hold several. */
-export const PEOPLE: readonly string[] = [
+/** Names of the synthetic employees, who borrow assets. One can hold several. */
+export const EMPLOYEES: readonly string[] = [
   'Aisha Rahman',
   'Daniel Tan',
   'Priya Nair',
@@ -159,6 +180,16 @@ export const PEOPLE: readonly string[] = [
   'Lucas Silva',
   'Hannah Murphy',
   'Wei Jie Ong',
+  'Farah Aziz',
+  'Thomas Becker',
+  'Ananya Iyer',
+  'Jason Teo',
+  'Laura Rossi',
+  'Kwame Mensah',
+  'Yuki Sato',
+  'Nur Hidayah',
+  'Benjamin Ng',
+  'Isabella Costa',
 ];
 
 /** Notes that sometimes end a description. */
@@ -174,25 +205,30 @@ const SERIAL_CHARACTERS = 'ABCDEFGHJKLMNPQRSTUVWXYZ0123456789'; // no I or O
 
 /**
  * Makes `count` assets with distinct serial numbers, in the categories given
- * (codes; only the default ones are used). Pass `random` for repeatable data.
+ * (only the default ones are used, found by name), each held by one of the
+ * locations or employees given. Pass `random` for repeatable data.
  */
 export function generateAssets(
   count: number,
-  categoryCodes: readonly string[],
+  categories: readonly SeedCategory[],
+  holders: SeedHolders,
   random: Random = Math.random,
 ): SeedAsset[] {
-  const codes = categoryCodes.filter((code) => code in PLANS);
-  if (codes.length === 0) {
+  const usable = categories.filter((category) => category.name in PLANS);
+  if (usable.length === 0) {
     throw new Error(
       `None of the default categories (${Object.keys(PLANS).join(', ')}) exists.`,
     );
+  }
+  if (holders.locations.length === 0) {
+    throw new Error('There are no locations to put the assets in.');
   }
 
   const serialNumbers = new Set<string>();
   const assets: SeedAsset[] = [];
   while (assets.length < count) {
-    const categoryCode = pickWeighted(codes, (c) => PLANS[c].weight, random);
-    const plan = PLANS[categoryCode];
+    const category = pickWeighted(usable, (c) => PLANS[c.name].weight, random);
+    const plan = PLANS[category.name];
     const model = pick(plan.models, random);
 
     let serialNumber: string;
@@ -200,12 +236,20 @@ export function generateAssets(
     while (serialNumbers.has(serialNumber));
     serialNumbers.add(serialNumber);
 
+    const onLoan = random() < plan.loanRate && holders.employees.length > 0;
     assets.push({
       serialNumber,
-      categoryCode,
+      categoryId: category.categoryId,
       brand: model.brand,
-      location:
-        random() < plan.loanRate ? pick(PEOPLE, random) : pick(PLACES, random),
+      ...(onLoan
+        ? {
+            holderType: HolderType.Employee,
+            holderId: pick(holders.employees, random).employeeId,
+          }
+        : {
+            holderType: HolderType.Location,
+            holderId: pick(holders.locations, random).locationId,
+          }),
       description: describe(model, plan, random),
     });
   }

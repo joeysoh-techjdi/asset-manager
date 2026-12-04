@@ -1,7 +1,8 @@
 'use strict';
 
-// Every value from the API is written with textContent (never innerHTML), so
-// text typed into a field cannot inject HTML into the page.
+// The asset page. api(), showMessage() and the other helpers are in
+// common.js. Every value from the API is written with textContent (never
+// innerHTML), so text typed into a field cannot inject HTML into the page.
 
 const tableBody = document.getElementById('assets-body');
 const pageError = document.getElementById('page-error');
@@ -10,7 +11,8 @@ const dialog = document.getElementById('asset-dialog');
 const dialogTitle = document.getElementById('dialog-title');
 const form = document.getElementById('asset-form');
 const formError = document.getElementById('form-error');
-const categorySelect = document.getElementById('categoryCode');
+const categorySelect = document.getElementById('categoryId');
+const holderSelect = document.getElementById('holder');
 const cancelButton = document.getElementById('cancel-button');
 const saveButton = document.getElementById('save-button');
 
@@ -23,13 +25,17 @@ const COLUMN_COUNT = 7;
  */
 const FIELD_RULES = {
   serialNumber: { label: 'Serial number', required: true, maxLength: 100 },
-  categoryCode: {
+  categoryId: {
     label: 'Category',
     required: true,
     requiredMessage: 'Choose a category.',
   },
   brand: { label: 'Brand', required: true, maxLength: 100 },
-  location: { label: 'Location', required: true, maxLength: 100 },
+  holder: {
+    label: 'Held by',
+    required: true,
+    requiredMessage: 'Choose a location or an employee.',
+  },
   description: { label: 'Description', required: false, maxLength: 500 },
 };
 const FIELD_NAMES = Object.keys(FIELD_RULES);
@@ -46,102 +52,89 @@ let editing = null;
 /** True while a save request is in flight. */
 let saving = false;
 
-// ---------------------------------------------------------------- API
+// ---------------------------------------------------------------- drop-downs
 
-/**
- * Calls the REST API. On an error status, throws an Error whose message is the
- * API's message (validation errors, an array, are joined one per line), with
- * the HTTP status and the parsed body attached as `status` and `body`.
- */
-async function api(method, path, body) {
-  const options = { method, headers: { Accept: 'application/json' } };
-  if (body !== undefined) {
-    options.headers['Content-Type'] = 'application/json';
-    options.body = JSON.stringify(body);
-  }
-
-  const res = await fetch('/api' + path, options);
-  if (!res.ok) {
-    let message = `Request failed: ${res.status} ${res.statusText}`;
-    let data = null;
-    try {
-      data = await res.json();
-      if (Array.isArray(data.message)) message = data.message.join('\n');
-      else if (data.message) message = String(data.message);
-    } catch {
-      // The body was not JSON; keep the status line.
-    }
-    const error = new Error(message);
-    error.status = res.status;
-    error.body = data;
-    throw error;
-  }
-  return res.status === 204 ? null : res.json();
+function option(value, text) {
+  const element = document.createElement('option');
+  element.value = value;
+  element.textContent = text;
+  return element;
 }
-
-// ---------------------------------------------------------------- helpers
-
-function categoryLabel(category) {
-  return `${category.name} (${category.code})`;
-}
-
-function showMessage(element, message) {
-  element.textContent = message;
-  element.hidden = false;
-}
-
-function hideMessage(element) {
-  element.textContent = '';
-  element.hidden = true;
-}
-
-function cell(text, className) {
-  const td = document.createElement('td');
-  td.textContent = text == null ? '' : String(text);
-  if (className) td.className = className;
-  return td;
-}
-
-function messageRow(text) {
-  const tr = document.createElement('tr');
-  const td = cell(text, 'message-row');
-  td.colSpan = COLUMN_COUNT;
-  tr.append(td);
-  return tr;
-}
-
-function actionButton(label, ariaLabel, className, onClick) {
-  const button = document.createElement('button');
-  button.type = 'button';
-  button.className = className;
-  button.textContent = label;
-  button.setAttribute('aria-label', ariaLabel);
-  button.addEventListener('click', onClick);
-  return button;
-}
-
-// ---------------------------------------------------------------- categories
 
 async function loadCategories() {
   const categories = await api('GET', '/categories');
   const selected = categorySelect.value;
-
-  const placeholder = document.createElement('option');
-  placeholder.value = '';
-  placeholder.textContent = 'Select a category…';
-
-  const options = categories.map((category) => {
-    const option = document.createElement('option');
-    option.value = category.code;
-    option.textContent = categoryLabel(category);
-    return option;
-  });
-
-  categorySelect.replaceChildren(placeholder, ...options);
+  categorySelect.replaceChildren(
+    option('', 'Select a category…'),
+    ...categories.map((category) =>
+      option(String(category.categoryId), category.name),
+    ),
+  );
   categorySelect.value = selected;
 }
 
+/** The "Held by" option value for a holder: "location:2" or "employee:7". */
+function holderValue(holderType, holderId) {
+  return `${holderType}:${holderId}`;
+}
+
+/** Fills "Held by": the locations, then the employees an asset can be lent to. */
+async function loadHolders() {
+  const [locations, employees] = await Promise.all([
+    api('GET', '/locations'),
+    api('GET', '/employees'),
+  ]);
+  const selected = holderSelect.value;
+
+  // Two employees can share a name; their IDs tell them apart.
+  const nameCount = new Map();
+  for (const { name } of employees) {
+    nameCount.set(name, (nameCount.get(name) ?? 0) + 1);
+  }
+  const groups = [
+    [
+      'Locations',
+      locations.map((l) =>
+        option(holderValue('location', l.locationId), l.description),
+      ),
+    ],
+    [
+      'Employees (on loan)',
+      employees.map((e) =>
+        option(
+          holderValue('employee', e.employeeId),
+          nameCount.get(e.name) > 1 ? `${e.name} (ID ${e.employeeId})` : e.name,
+        ),
+      ),
+    ],
+  ]
+    .filter(([, options]) => options.length > 0)
+    .map(([label, options]) => {
+      const group = document.createElement('optgroup');
+      group.label = label;
+      group.append(...options);
+      return group;
+    });
+
+  holderSelect.replaceChildren(
+    option(
+      '',
+      groups.length > 0
+        ? 'Select a location or employee…'
+        : 'None yet: add a location on the Admin page',
+    ),
+    ...groups,
+  );
+  holderSelect.value = selected;
+}
+
 // ---------------------------------------------------------------- table
+
+/** "HQ Floor 2" for a location, "Daniel Tan (on loan)" for an employee. */
+function holderText(asset) {
+  if (asset.holderType === 'employee') return `${asset.holderName} (on loan)`;
+  return asset.holderName;
+}
 
 function assetRow(asset) {
   const tr = document.createElement('tr');
@@ -165,9 +158,10 @@ function assetRow(asset) {
   tr.append(
     cell(asset.assetId, 'col-id'),
     cell(asset.serialNumber),
-    cell(asset.category ? categoryLabel(asset.category) : asset.categoryCode),
+    // No category only if it was deleted while still in use (a race).
+    cell(asset.category ? asset.category.name : `Category ${asset.categoryId}`),
     cell(asset.brand),
-    cell(asset.location),
+    cell(holderText(asset)),
     cell(asset.description, 'col-description'),
     actions,
   );
@@ -180,14 +174,16 @@ async function loadAssets() {
     hideMessage(pageError);
     if (assets.length === 0) {
       tableBody.replaceChildren(
-        messageRow('No assets yet. Click Add new to add one.'),
+        messageRow('No assets yet. Click Add new to add one.', COLUMN_COUNT),
       );
     } else {
       tableBody.replaceChildren(...assets.map(assetRow));
     }
   } catch (error) {
     showMessage(pageError, `Could not load assets. ${error.message}`);
-    tableBody.replaceChildren(messageRow('Assets could not be loaded.'));
+    tableBody.replaceChildren(
+      messageRow('Assets could not be loaded.', COLUMN_COUNT),
+    );
   }
 }
 
@@ -266,22 +262,32 @@ async function openDialog(asset) {
     : null;
   dialogTitle.textContent = asset ? 'Edit asset' : 'Add asset';
 
-  // Refresh the drop-down, so categories added in Swagger UI show up.
-  try {
-    await loadCategories();
-  } catch (error) {
-    showMessage(formError, `Could not load categories. ${error.message}`);
+  // Refresh the drop-downs, so changes made on the admin page show up.
+  const [categories, holders] = await Promise.allSettled([
+    loadCategories(),
+    loadHolders(),
+  ]);
+  const problems = [];
+  if (categories.status === 'rejected') {
+    problems.push(`Could not load categories. ${categories.reason.message}`);
   }
+  if (holders.status === 'rejected') {
+    problems.push(
+      `Could not load locations and employees. ${holders.reason.message}`,
+    );
+  }
+  if (problems.length > 0) showMessage(formError, problems.join('\n'));
 
   if (asset) {
     form.elements.serialNumber.value = asset.serialNumber;
-    form.elements.categoryCode.value = asset.categoryCode;
+    form.elements.categoryId.value = String(asset.categoryId);
     form.elements.brand.value = asset.brand;
-    form.elements.location.value = asset.location;
+    form.elements.holder.value = holderValue(asset.holderType, asset.holderId);
     form.elements.description.value = asset.description ?? '';
     editing.initial = readForm();
   } else {
     categorySelect.value = '';
+    holderSelect.value = '';
   }
   updateSaveButton();
 
@@ -297,7 +303,9 @@ async function openDialog(asset) {
 function hasChanges() {
   if (editing === null || editing.initial === null) return true;
   const current = readForm();
-  return FIELD_NAMES.some((name) => current[name] !== editing.initial[name]);
+  return Object.keys(current).some(
+    (key) => current[key] !== editing.initial[key],
+  );
 }
 
 /**
@@ -318,11 +326,17 @@ form.addEventListener('input', updateSaveButton);
 form.addEventListener('change', updateSaveButton);
 
 function readForm() {
+  const categoryId = fieldValue('categoryId');
+  // "location:2" or "employee:7"; empty when none is chosen.
+  const [holderType, holderId] = fieldValue('holder').split(':');
   return {
     serialNumber: fieldValue('serialNumber'),
-    categoryCode: fieldValue('categoryCode'),
+    // The API takes numbers. Empty only when nothing is chosen, and then
+    // validateForm() stops the save.
+    categoryId: categoryId === '' ? null : Number(categoryId),
     brand: fieldValue('brand'),
-    location: fieldValue('location'),
+    holderType: holderType || null,
+    holderId: holderId === undefined ? null : Number(holderId),
     // An empty description is stored as null (and clears it when editing).
     description: fieldValue('description') || null,
   };

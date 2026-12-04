@@ -11,16 +11,18 @@ Mermaid diagrams of the app as it is built today. [plan.md](plan.md) has the ful
 7. [Editing an asset (optimistic locking)](#7-editing-an-asset-optimistic-locking)
 8. [Deleting an asset (soft delete)](#8-deleting-an-asset-soft-delete)
 9. [Web UI states](#9-web-ui-states)
-10. [Tests](#10-tests)
+10. [Admin page](#10-admin-page)
+11. [Tests](#11-tests)
 
 ## 1. System overview
 
-One NestJS process serves the web page, Swagger UI and the REST API, and stores everything in one SQLite file.
+One NestJS process serves the web pages, Swagger UI and the REST API, and stores everything in one SQLite file.
 
 ```mermaid
 flowchart LR
     subgraph Browser
-        PAGE["Asset page<br/>public/index.html, app.js, styles.css"]
+        PAGE["Asset page<br/>public/index.html, app.js"]
+        ADMIN["Admin page<br/>public/admin.html, admin.js"]
         DOCS["Swagger UI page"]
     end
     CURL["curl and other API clients"]
@@ -37,31 +39,50 @@ flowchart LR
             AC["AssetsController<br/>/api/assets"]
             AS["AssetsService"]
         end
+        subgraph EmpMod["EmployeesModule"]
+            EC["EmployeesController<br/>/api/employees"]
+            ES["EmployeesService"]
+        end
+        subgraph LocMod["LocationsModule"]
+            LC["LocationsController<br/>/api/locations"]
+            LS["LocationsService"]
+        end
         ERRS["common/sqlite-errors.ts<br/>maps constraint errors"]
-        ORM["TypeORM repositories<br/>Category, Asset"]
+        ORM["TypeORM repositories<br/>Category, Asset, Employee, Location"]
     end
 
     DB[("SQLite via better-sqlite3<br/>DB_PATH, default data/assets.sqlite")]
 
     PAGE -- "GET /" --> STATIC
+    ADMIN -- "GET /admin.html" --> STATIC
     DOCS -- "GET /docs" --> SWAGGER
     PAGE -- "fetch /api/..." --> PIPES
+    ADMIN -- "fetch /api/..." --> PIPES
     DOCS -- "Try it out" --> PIPES
     CURL --> PIPES
     PIPES --> CC
     PIPES --> AC
+    PIPES --> EC
+    PIPES --> LC
     CC --> CS
     AC --> AS
+    EC --> ES
+    LC --> LS
     CS --> ORM
     AS --> ORM
+    ES --> ORM
+    LS --> ORM
     CS -.-> ERRS
     AS -.-> ERRS
+    LS -.-> ERRS
     ORM --> DB
 ```
 
 ## 2. Startup and modules
 
-`main.ts` builds the app and `configureApp()` applies the app-wide settings. The e2e tests call `configureApp()` too, because they do not run `main.ts`. The two feature modules do not import each other: each one registers the other's entity with `forFeature`, so that it can read that table.
+`main.ts` builds the app and `configureApp()` applies the app-wide settings. The e2e tests call `configureApp()` too, because they do not run `main.ts`. The feature modules do not import each other: each registers the other entities it reads with `forFeature`. The assets module reads categories, employees and locations to check an asset's category and holder; the other three read assets, to refuse deleting one that still has assets.
+
+TypeORM's `synchronize` creates the tables. The app assumes a new database: nothing converts one made by an earlier version.
 
 ```mermaid
 flowchart TB
@@ -83,33 +104,49 @@ flowchart TB
         direction TB
         TORM["TypeOrmModule.forRootAsync<br/>better-sqlite3, DB_PATH, synchronize: true<br/>creates the data/ folder if needed"]
         CATM["CategoriesModule<br/>forFeature: Category, Asset"]
-        ASSM["AssetsModule<br/>forFeature: Asset, Category"]
+        ASSM["AssetsModule<br/>forFeature: Asset, Category, Employee, Location"]
+        EMPM["EmployeesModule<br/>forFeature: Employee, Asset"]
+        LOCM["LocationsModule<br/>forFeature: Location, Asset"]
     end
 
     M1 --> MODS
     M2 --> SETUP
-    CATM --> SEED["CategoriesService.onApplicationBootstrap()<br/>adds LAP, DSK, MON, PHN, PRN<br/>when the table is empty"]
+    CATM --> SEED["CategoriesService.onApplicationBootstrap()<br/>adds Laptop, Desktop, Monitor, Phone, Printer (IDs 1-5)<br/>when the table is empty, deleted rows included"]
     E2E["test/create-test-app.ts<br/>e2e tests, DB_PATH :memory:"] -. "also calls" .-> SETUP
 ```
 
 ## 3. Data model
 
-Each asset belongs to exactly one category. A category that any asset has used, including a soft-deleted asset, cannot be deleted. The serial number is unique only among assets that are not deleted, so a deleted asset's serial number can be used again.
+Each asset belongs to exactly one category, and is held by exactly one location (where it is) or one employee (who has it on loan). The holder is a polymorphic reference: `holderType` says which table `holderId` points to, so the database has no foreign key for it (dotted lines below) and the services keep it valid. Every delete is a soft delete: the row is kept, with `deletedAt` set. A category, employee or location can be deleted only while no asset that is not deleted uses it; deleted assets keep pointing to it. Category names, location descriptions and serial numbers are unique only among rows that are not deleted, so a deleted row's value can be used again. Employee names need not be unique.
 
 ```mermaid
 erDiagram
-    CATEGORIES ||--o{ ASSETS : "categoryCode, ON DELETE RESTRICT"
+    CATEGORIES ||--o{ ASSETS : "categoryId, ON DELETE RESTRICT"
+    LOCATIONS |o..o{ ASSETS : "holderId, when holderType is location"
+    EMPLOYEES |o..o{ ASSETS : "holderId, when holderType is employee"
     CATEGORIES {
-        varchar(10) code PK "2-10 uppercase letters or digits, cannot be changed"
-        varchar(50) name UK "max 50"
+        integer categoryId PK "auto-increment, read-only"
+        varchar(50) name UK "unique among rows that are not deleted"
+        datetime deletedAt "soft delete, never sent to clients"
+    }
+    EMPLOYEES {
+        integer employeeId PK "auto-increment, read-only"
+        varchar(100) name "two employees can share a name"
+        datetime deletedAt "soft delete, never sent to clients"
+    }
+    LOCATIONS {
+        integer locationId PK "auto-increment, read-only"
+        varchar(100) description UK "unique among rows that are not deleted"
+        datetime deletedAt "soft delete, never sent to clients"
     }
     ASSETS {
         integer assetId PK "auto-increment, read-only"
         varchar(100) serialNumber UK "unique among rows that are not deleted"
-        varchar(10) categoryCode FK "must be an existing category"
+        integer categoryId FK "a category that is not deleted"
         varchar(500) description "nullable"
         varchar(100) brand
-        varchar(100) location
+        varchar holderType "location or employee, CHECK constraint"
+        integer holderId "locationId or employeeId, no foreign key"
         integer version "starts at 1, goes up by 1 on every change"
         datetime createdAt
         datetime updatedAt
@@ -128,11 +165,11 @@ classDiagram
     class CategoriesController {
         +create(CreateCategoryDto) Category
         +findAll() Category[]
-        +findOne(code) Category
-        +update(code, UpdateCategoryDto) Category
-        +remove(code) void
+        +findOne(categoryId) Category
+        +update(categoryId, UpdateCategoryDto) Category
+        +remove(categoryId) void
     }
-    note for CategoriesController "POST, GET, GET :code, PATCH :code, DELETE :code under /api/categories"
+    note for CategoriesController "POST, GET, GET :categoryId, PATCH :categoryId, DELETE :categoryId under /api/categories. EmployeesController and LocationsController have the same five routes."
 
     class CategoriesService {
         <<OnApplicationBootstrap>>
@@ -140,10 +177,23 @@ classDiagram
         +seedDefaults()
         +create(CreateCategoryDto) Category
         +findAll() Category[]
-        +findOne(code) Category
-        +update(code, UpdateCategoryDto) Category
-        +remove(code) void
-        -mapDatabaseError(error)
+        +findOne(categoryId) Category
+        +update(categoryId, UpdateCategoryDto) Category
+        +remove(categoryId) void, guarded soft delete
+        -mapDatabaseError(error, name)
+    }
+
+    class EmployeesService {
+        +create, findAll, findOne
+        +update(employeeId, UpdateEmployeeDto) Employee
+        +remove(employeeId) void, guarded soft delete
+    }
+
+    class LocationsService {
+        +create, findAll, findOne
+        +update(locationId, UpdateLocationDto) Location
+        +remove(locationId) void, guarded soft delete
+        -mapDatabaseError(error, description)
     }
 
     class AssetsController {
@@ -161,7 +211,8 @@ classDiagram
         +findOne(assetId) Asset
         +update(assetId, UpdateAssetDto) Asset
         +remove(assetId, version) void
-        -getCategoryOrFail(categoryCode) Category
+        -getCategoryOrFail(categoryId) Category
+        -checkHolder(holderType, holderId) void
         -versionConflict() ConflictException
         -versionConflictOrNotFound() HttpException
         -duplicateSerialNumber(serialNumber) ConflictException
@@ -170,23 +221,46 @@ classDiagram
 
     class Category {
         <<entity>>
-        +code: string
+        +categoryId: number
         +name: string
+        +deletedAt: Date or null
+    }
+
+    class Employee {
+        <<entity>>
+        +employeeId: number
+        +name: string
+        +deletedAt: Date or null
+    }
+
+    class Location {
+        <<entity>>
+        +locationId: number
+        +description: string
+        +deletedAt: Date or null
     }
 
     class Asset {
         <<entity>>
         +assetId: number
         +serialNumber: string
-        +categoryCode: string
+        +categoryId: number
         +category: Category
         +description: string or null
         +brand: string
-        +location: string
+        +holderType: HolderType
+        +holderId: number
+        +holderName: string, virtual, read-only
         +version: number
         +createdAt: Date
         +updatedAt: Date
         +deletedAt: Date or null
+    }
+
+    class HolderType {
+        <<enumeration>>
+        employee
+        location
     }
 
     class sqliteErrors {
@@ -200,22 +274,31 @@ classDiagram
     CategoriesService --> Category : Repository
     CategoriesService --> Asset : Repository, counts assets in use
     AssetsService --> Asset : Repository
-    AssetsService --> Category : Repository, checks categoryCode
+    AssetsService --> Category : Repository, checks categoryId
+    AssetsService --> Employee : Repository, checks the holder
+    AssetsService --> Location : Repository, checks the holder
+    EmployeesService --> Employee : Repository
+    EmployeesService --> Asset : Repository, counts assets on loan
+    LocationsService --> Location : Repository
+    LocationsService --> Asset : Repository, counts assets there
     Asset "*" --> "1" Category : category, loaded eagerly
+    Asset "*" ..> "0..1" Location : holderId when holderType is location
+    Asset "*" ..> "0..1" Employee : holderId when holderType is employee
+    Asset --> HolderType
     CategoriesService ..> sqliteErrors
     AssetsService ..> sqliteErrors
+    LocationsService ..> sqliteErrors
 ```
 
 ## 5. DTOs and validation
 
-The global `ValidationPipe` checks every request body and query string against these classes. A field the class does not declare, such as `assetId`, is rejected with 400.
+The global `ValidationPipe` checks every request body and query string against these classes. A field the class does not declare, such as `assetId` or `categoryId` in a category's body, is rejected with 400. `CreateEmployeeDto` (`name`, max 100) and `CreateLocationDto` (`description`, max 100) follow the category pattern, each with an `Update...Dto` that is its `PartialType`.
 
 ```mermaid
 classDiagram
     direction LR
 
     class CreateCategoryDto {
-        +code: string, IsCategoryCode
         +name: string, required, max 50
     }
     class UpdateCategoryDto {
@@ -223,28 +306,23 @@ classDiagram
     }
     class CreateAssetDto {
         +serialNumber: string, required, max 100
-        +categoryCode: string, IsCategoryCode
+        +categoryId: integer, required, min 1
         +description: string or null, optional, max 500
         +brand: string, required, max 100
-        +location: string, required, max 100
+        +holderType: location or employee, required
+        +holderId: integer, required, min 1
     }
     class UpdateAssetDto {
         every CreateAssetDto field optional
+        holderType and holderId: both or neither
         +version: integer, required, min 1
     }
     class DeleteAssetQueryDto {
         +version: integer, required, min 1
     }
-    class IsCategoryCode {
-        <<decorator>>
-        trims and converts to uppercase
-        then checks 2-10 letters or digits
-    }
 
-    CreateCategoryDto <|-- UpdateCategoryDto : PartialType, without code
+    CreateCategoryDto <|-- UpdateCategoryDto : PartialType
     CreateAssetDto <|-- UpdateAssetDto : PartialType, plus version
-    CreateCategoryDto ..> IsCategoryCode
-    CreateAssetDto ..> IsCategoryCode
 ```
 
 ## 6. How a request is handled
@@ -253,15 +331,15 @@ The services check the input before they write anything. The database constraint
 
 ```mermaid
 flowchart LR
-    REQ["HTTP request to /api/..."] --> PIPE["Pipes<br/>ValidationPipe (global)<br/>ParseIntPipe on :assetId"]
+    REQ["HTTP request to /api/..."] --> PIPE["Pipes<br/>ValidationPipe (global)<br/>ParseIntPipe on every :id"]
     PIPE -- fail --> F1["400<br/>invalid body or query, unknown field,<br/>ID not a number"]
     PIPE -- pass --> CTRL["Controller calls the service"]
     CTRL --> SVC["Service checks before writing"]
-    SVC -- fail ---> F2["404: asset or category not found<br/>400: unknown categoryCode in the body<br/>409: duplicate serial number, code or name,<br/>stale version, category still in use"]
-    SVC -- pass --> WRITE["Repository write<br/>insert, guarded update, softDelete, delete"]
+    SVC -- fail ---> F2["404: not found, or deleted<br/>400: unknown or deleted category or holder in the body,<br/>holderType without holderId<br/>409: duplicate serial number, category name<br/>or location description, stale version"]
+    SVC -- pass --> WRITE["Repository write<br/>insert, guarded update, guarded soft delete"]
     WRITE -- ok --> OK["200 OK, 201 Created or 204 No Content"]
-    WRITE -- "constraint error from a race" --> F4["common/sqlite-errors.ts<br/>UNIQUE: 409<br/>FOREIGN KEY: 400 for assets, 409 for categories"]
-    WRITE -- "guarded write matched no row" --> F3["Re-read the asset<br/>404 if it is gone<br/>409 with currentVersion if it is at another version"]
+    WRITE -- "constraint error from a race" --> F4["common/sqlite-errors.ts<br/>UNIQUE: 409<br/>FOREIGN KEY: 400 for assets"]
+    WRITE -- "guarded write matched no row" --> F3["Re-read the row<br/>404 if it is gone<br/>409 with currentVersion for an asset at another version<br/>409 for a category, employee or location still in use"]
 ```
 
 ## 7. Editing an asset (optimistic locking)
@@ -282,14 +360,14 @@ sequenceDiagram
     Note over B: Save stays disabled until a field changes
     U->>B: Change a field, click Save
     B->>B: validateForm(), nothing is sent if a field is invalid
-    B->>C: PATCH /api/assets/1, body has the five fields and version 1
+    B->>C: PATCH /api/assets/1, body has every field and version 1
     C->>S: update(1, dto)
     S->>D: findOneBy assetId 1, deleted rows are skipped
     alt not found
         S-->>B: 404
     else version is not 1 any more
         S-->>B: 409 with currentVersion
-    else duplicate serial number or unknown category
+    else duplicate serial number, or unknown category or holder
         S-->>B: 409 or 400
     else checks pass
         S->>D: UPDATE ... WHERE assetId = 1 AND version = 1 AND deletedAt IS NULL
@@ -313,7 +391,7 @@ sequenceDiagram
 
 ## 8. Deleting an asset (soft delete)
 
-A delete is one guarded statement that sets `deletedAt` and keeps the row. The asset then disappears from every asset route, but its category stays in use.
+A delete is one guarded statement that sets `deletedAt` and keeps the row. The asset then disappears from every asset route. It still points to its category and holder, but no longer stops them from being deleted.
 
 ```mermaid
 sequenceDiagram
@@ -342,7 +420,7 @@ sequenceDiagram
 
 ## 9. Web UI states
 
-The page is one table and one `<dialog>`, used both for adding and for editing an asset. Categories are managed in Swagger UI or through the API, not on this page.
+The page is one table and one `<dialog>`, used both for adding and for editing an asset. The "Held by" column shows the location, or the employee's name followed by "(on loan)". Categories, employees and locations are managed on the admin page (next section), linked from this page's header.
 
 ```mermaid
 stateDiagram-v2
@@ -366,7 +444,9 @@ stateDiagram-v2
     note right of Dialog
         Add new opens an empty form.
         Edit fills the form and remembers the version.
-        Categories are reloaded each time it opens.
+        Categories, locations and employees are
+        reloaded each time it opens. "Held by" groups
+        them: Locations, then Employees (on loan).
         When editing, Save is disabled until a field changes.
         Invalid fields show errors and nothing is sent.
         A 400, 404 or 409 keeps it open with the message.
@@ -377,9 +457,46 @@ stateDiagram-v2
     end note
 ```
 
-## 10. Tests
+## 10. Admin page
 
-Three layers, each with its own command. None of them touch `data/assets.sqlite`: the e2e and UI tests run on an in-memory database.
+`/admin.html` manages the categories, employees and locations, one list at a time. The tabs are links that set the URL's `#hash` (`#categories`, `#employees`, `#locations`), so a list can be bookmarked and Back returns to the previous one. Every list works the same way, from one table of settings in `admin.js`: ID and Name (or Description) columns, an Add / Edit dialog with one field, and Delete with `confirm()`. `common.js` holds the `api()` helper that both pages use.
+
+```mermaid
+stateDiagram-v2
+    Loading : Loading the list named by the hash
+    Table : Table of the list
+    Dialog : Add or Edit dialog, one field
+    Saving : Request in flight, Save disabled
+    Deleting : DELETE request in flight
+
+    [*] --> Loading
+    Loading --> Table : GET /api/categories, /employees or /locations
+    Table --> Loading : another tab, or Back
+    Table --> Dialog : Add or Edit
+    Dialog --> Dialog : blank or too long
+    Dialog --> Saving : Save
+    Saving --> Dialog : 400, 404 or 409
+    Saving --> Loading : 200 or 201
+    Dialog --> Table : Cancel or Esc
+    Table --> Deleting : Delete, confirm()
+    Deleting --> Loading : 204, 404 or 409
+
+    note right of Dialog
+        When editing, Save is disabled until the value changes.
+        A duplicate name or description (409) keeps it open with the message.
+        An item deleted by someone else (404) says so.
+    end note
+    note left of Deleting
+        A category, employee or location that still has
+        assets that are not deleted is refused (409). The
+        message, with the number of assets, shows in a
+        red banner above the table.
+    end note
+```
+
+## 11. Tests
+
+Three layers, each with its own command. None of them touch `data/assets.sqlite`: the e2e and UI tests run on an in-memory database. The UI tests start each test with the default categories and two standard locations and one standard employee, which their assets are held by.
 
 ```mermaid
 flowchart LR
@@ -388,11 +505,11 @@ flowchart LR
         E2E["e2e tests: npm run test:e2e<br/>test/*.e2e-spec.ts, supertest"]
     end
     subgraph PW["Playwright: npm run test:ui"]
-        UIT["UI tests<br/>test/ui/*.ui.ts<br/>installed Edge and Playwright's Firefox"]
+        UIT["UI tests<br/>test/ui/*.ui.ts, admin.ui.ts for the admin page<br/>installed Edge and Playwright's Firefox"]
     end
     BACKUP["test/ui-check.mjs<br/>older backup, no npm script<br/>headless Edge or Chrome over DevTools"]
 
-    UNIT --> SVCS["CategoriesService, AssetsService<br/>with mocked repositories"]
+    UNIT --> SVCS["Categories, Assets, Employees<br/>and Locations services<br/>with mocked repositories"]
     E2E --> TESTAPP["createTestApp()<br/>real AppModule + configureApp()<br/>DB_PATH :memory:"]
     UIT --> DIST["node dist/main.js<br/>UI_PORT 3999, DB_PATH :memory:<br/>reset through the API before each test"]
     BACKUP --> DIST2["node dist/main.js<br/>a free port, DB_PATH :memory:"]

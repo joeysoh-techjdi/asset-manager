@@ -1,11 +1,14 @@
 // The page and its table: loading, listing, and what happens when loading fails.
 
 import {
+  CATEGORY,
   EMPTY_ROW,
+  GRACE,
   LAPTOP,
   MONITOR,
   expect,
   holdRequests,
+  lentTo,
   test,
 } from './fixtures.js';
 
@@ -23,11 +26,15 @@ test('has the title, the heading and the table columns', async ({
     'Serial number',
     'Category',
     'Brand',
-    'Location',
+    'Held by',
     'Description',
     'Actions',
   ]);
   await expect(ui.addButton).toBeVisible();
+  await expect(page.getByRole('link', { name: 'Admin' })).toHaveAttribute(
+    'href',
+    'admin.html',
+  );
   await expect(ui.pageError).toBeHidden();
   await expect(ui.dialog).toBeHidden();
 });
@@ -57,20 +64,13 @@ test('lists every asset in ID order, with Edit and Delete on each row', async ({
     [
       String(first.assetId),
       'SN-UI-1',
-      'Laptop (LAP)',
+      'Laptop',
       'Dell',
       'HQ Floor 2',
       'Latitude 7440',
     ],
     // No description: an empty cell.
-    [
-      String(second.assetId),
-      'SN-UI-2',
-      'Monitor (MON)',
-      'LG',
-      'HQ Floor 3',
-      '',
-    ],
+    [String(second.assetId), 'SN-UI-2', 'Monitor', 'LG', 'HQ Floor 3', ''],
   ]);
   for (const serialNumber of ['SN-UI-1', 'SN-UI-2']) {
     await expect(ui.editButton(serialNumber)).toBeVisible();
@@ -83,9 +83,26 @@ test("shows a category's current name after it is renamed", async ({
   ui,
 }) => {
   await api.create(LAPTOP);
-  await api.renameCategory('LAP', 'Notebook');
+  await api.renameCategory(CATEGORY.Laptop, 'Notebook');
   await ui.goto();
-  await expect.poll(async () => (await ui.rows())[0][2]).toBe('Notebook (LAP)');
+  await expect.poll(async () => (await ui.rows())[0][2]).toBe('Notebook');
+});
+
+test('marks an asset on loan, with the employee’s current name', async ({
+  api,
+  ui,
+}) => {
+  await api.create({ ...LAPTOP, ...lentTo(GRACE) });
+  await ui.goto();
+  await expect
+    .poll(async () => (await ui.rows())[0][4])
+    .toBe('Grace Okafor (on loan)');
+
+  await api.renameEmployee(GRACE.employeeId, 'Grace Okafor-Mensah');
+  await ui.goto();
+  await expect
+    .poll(async () => (await ui.rows())[0][4])
+    .toBe('Grace Okafor-Mensah (on loan)');
 });
 
 test('shows an error when the assets cannot be loaded', async ({

@@ -13,14 +13,21 @@ import {
   isForeignKeyViolation,
   isUniqueViolation,
 } from '../common/sqlite-errors.js';
+import { Employee } from '../employees/entities/employee.entity.js';
+import { Location } from '../locations/entities/location.entity.js';
 import { CreateAssetDto } from './dto/create-asset.dto.js';
 import { UpdateAssetDto } from './dto/update-asset.dto.js';
-import { Asset } from './entities/asset.entity.js';
+import { Asset, HolderType } from './entities/asset.entity.js';
 
 type AssetChanges = Partial<
   Pick<
     Asset,
-    'serialNumber' | 'categoryCode' | 'description' | 'brand' | 'location'
+    | 'serialNumber'
+    | 'categoryId'
+    | 'description'
+    | 'brand'
+    | 'holderType'
+    | 'holderId'
   >
 >;
 
@@ -31,28 +38,35 @@ export class AssetsService {
     private readonly assets: Repository<Asset>,
     @InjectRepository(Category)
     private readonly categories: Repository<Category>,
+    @InjectRepository(Employee)
+    private readonly employees: Repository<Employee>,
+    @InjectRepository(Location)
+    private readonly locations: Repository<Location>,
   ) {}
 
   async create(dto: CreateAssetDto): Promise<Asset> {
     if (await this.assets.existsBy({ serialNumber: dto.serialNumber })) {
       throw this.duplicateSerialNumber(dto.serialNumber);
     }
-    await this.getCategoryOrFail(dto.categoryCode);
+    await this.getCategoryOrFail(dto.categoryId);
+    await this.checkHolder(dto.holderType, dto.holderId);
 
     let assetId: number;
     try {
       const result = await this.assets.insert({
         serialNumber: dto.serialNumber,
-        categoryCode: dto.categoryCode,
+        categoryId: dto.categoryId,
         description: dto.description ?? null,
         brand: dto.brand,
-        location: dto.location,
+        holderType: dto.holderType,
+        holderId: dto.holderId,
       });
       assetId = (result.identifiers[0] as Pick<Asset, 'assetId'>).assetId;
     } catch (error) {
       throw this.mapDatabaseError(error, dto);
     }
-    // Read it back so the response includes the category and the timestamps.
+    // Read it back so the response includes the category, the holder's name
+    // and the timestamps.
     return this.findOne(assetId);
   }
 
@@ -67,6 +81,13 @@ export class AssetsService {
   }
 
   async update(assetId: number, dto: UpdateAssetDto): Promise<Asset> {
+    // A holderId alone would be read against the asset's current holderType,
+    // which the client may not have meant.
+    if ((dto.holderType === undefined) !== (dto.holderId === undefined)) {
+      throw new BadRequestException(
+        'Send holderType and holderId together, or neither',
+      );
+    }
     const asset = await this.findOne(assetId);
     // Optimistic locking: the client must send the version it last read.
     if (asset.version !== dto.version) {
@@ -81,8 +102,11 @@ export class AssetsService {
     ) {
       throw this.duplicateSerialNumber(changes.serialNumber);
     }
-    if (changes.categoryCode !== undefined) {
-      await this.getCategoryOrFail(changes.categoryCode);
+    if (changes.categoryId !== undefined) {
+      await this.getCategoryOrFail(changes.categoryId);
+    }
+    if (changes.holderType !== undefined && changes.holderId !== undefined) {
+      await this.checkHolder(changes.holderType, changes.holderId);
     }
     if (Object.keys(changes).length === 0) return asset;
 
@@ -90,7 +114,7 @@ export class AssetsService {
     // the WHERE catches a change that lands between the check above and this
     // statement; TypeORM also sets version = version + 1 and updatedAt.
     // (Not save() on the loaded entity: save() would let the old eager-loaded
-    // `category` override the new code.)
+    // `category` override the new categoryId.)
     try {
       const result = await this.assets.update(
         { assetId, version: dto.version, deletedAt: IsNull() },
@@ -160,13 +184,71 @@ export class AssetsService {
       : new NotFoundException(`Asset ${assetId} not found`);
   }
 
-  /** 400, not 404: the bad value is in the request body, not the URL. */
-  private async getCategoryOrFail(categoryCode: string): Promise<Category> {
-    const category = await this.categories.findOneBy({ code: categoryCode });
+  /**
+   * 400, not 404: the bad value is in the request body, not the URL. A
+   * deleted category is named, since the client may still be showing it.
+   */
+  private async getCategoryOrFail(categoryId: number): Promise<Category> {
+    const category = await this.categories.findOne({
+      select: { categoryId: true, name: true, deletedAt: true },
+      where: { categoryId },
+      withDeleted: true,
+    });
     if (!category) {
-      throw new BadRequestException(`Category ${categoryCode} does not exist`);
+      throw new BadRequestException(`Category ${categoryId} does not exist`);
+    }
+    if (category.deletedAt) {
+      throw new BadRequestException(
+        `Category ${category.name} has been deleted`,
+      );
     }
     return category;
+  }
+
+  /**
+   * The holder must be a location or employee that is not deleted: 400, as
+   * for the category. holderId can point to either table, so the database
+   * has no foreign key for it, and this check is what keeps it valid.
+   *
+   * It is a check before the write, as for the category: a request that
+   * deletes the holder at the same moment can still get in between, and the
+   * asset then keeps its deleted holder until it is moved.
+   */
+  private async checkHolder(
+    holderType: HolderType,
+    holderId: number,
+  ): Promise<void> {
+    let found: { name: string; deleted: boolean } | null;
+    let noun: string;
+    if (holderType === HolderType.Employee) {
+      noun = 'Employee';
+      const employee = await this.employees.findOne({
+        select: { employeeId: true, name: true, deletedAt: true },
+        where: { employeeId: holderId },
+        withDeleted: true,
+      });
+      found = employee && {
+        name: employee.name,
+        deleted: Boolean(employee.deletedAt),
+      };
+    } else {
+      noun = 'Location';
+      const location = await this.locations.findOne({
+        select: { locationId: true, description: true, deletedAt: true },
+        where: { locationId: holderId },
+        withDeleted: true,
+      });
+      found = location && {
+        name: location.description,
+        deleted: Boolean(location.deletedAt),
+      };
+    }
+    if (!found) {
+      throw new BadRequestException(`${noun} ${holderId} does not exist`);
+    }
+    if (found.deleted) {
+      throw new BadRequestException(`${noun} ${found.name} has been deleted`);
+    }
   }
 
   private duplicateSerialNumber(serialNumber: string): ConflictException {
@@ -183,8 +265,8 @@ export class AssetsService {
     }
     if (isForeignKeyViolation(error)) {
       return new BadRequestException(
-        input.categoryCode
-          ? `Category ${input.categoryCode} does not exist`
+        input.categoryId !== undefined
+          ? `Category ${input.categoryId} does not exist`
           : 'Category does not exist',
       );
     }
@@ -199,9 +281,10 @@ export class AssetsService {
 function definedOnly(dto: UpdateAssetDto): AssetChanges {
   const changes: AssetChanges = {};
   if (dto.serialNumber !== undefined) changes.serialNumber = dto.serialNumber;
-  if (dto.categoryCode !== undefined) changes.categoryCode = dto.categoryCode;
+  if (dto.categoryId !== undefined) changes.categoryId = dto.categoryId;
   if (dto.description !== undefined) changes.description = dto.description;
   if (dto.brand !== undefined) changes.brand = dto.brand;
-  if (dto.location !== undefined) changes.location = dto.location;
+  if (dto.holderType !== undefined) changes.holderType = dto.holderType;
+  if (dto.holderId !== undefined) changes.holderId = dto.holderId;
   return changes;
 }

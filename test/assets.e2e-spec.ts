@@ -6,31 +6,40 @@ import { vi } from 'vitest';
 import { Asset } from '../src/assets/entities/asset.entity.js';
 import { createTestApp } from './create-test-app.js';
 
-const newAsset = (overrides: Record<string, unknown> = {}) => ({
-  serialNumber: 'SN-001',
-  categoryCode: 'LAP',
-  description: 'Latitude 7440',
-  brand: 'Dell',
-  location: 'HQ Floor 2',
-  ...overrides,
-});
+/** The default categories' IDs. */
+const LAPTOP = 1;
+const MONITOR = 3;
 
 describe('Assets (e2e)', () => {
   let app: NestExpressApplication;
   const http = () => request(app.getHttpServer());
 
+  /** IDs of the holders made in beforeAll. */
+  let floor2: number;
+  let warehouse: number;
+  let daniel: number;
+
+  const newAsset = (overrides: Record<string, unknown> = {}) => ({
+    serialNumber: 'SN-001',
+    categoryId: LAPTOP,
+    description: 'Latitude 7440',
+    brand: 'Dell',
+    holderType: 'location',
+    holderId: floor2,
+    ...overrides,
+  });
+
   /** Reads the row straight from the database, deleted or not. */
   const rawRow = async (assetId: number) => {
     const rows: {
-      location: string;
+      brand: string;
       version: number;
       deletedAt: string | null;
     }[] = await app
       .get(DataSource)
-      .query(
-        'SELECT location, version, deletedAt FROM assets WHERE assetId = ?',
-        [assetId],
-      );
+      .query('SELECT brand, version, deletedAt FROM assets WHERE assetId = ?', [
+        assetId,
+      ]);
     return rows[0];
   };
 
@@ -50,8 +59,24 @@ describe('Assets (e2e)', () => {
       .expect(204);
   };
 
+  const createLocation = async (description: string): Promise<number> => {
+    const res = await http()
+      .post('/api/locations')
+      .send({ description })
+      .expect(201);
+    return res.body.locationId as number;
+  };
+
+  const createEmployee = async (name: string): Promise<number> => {
+    const res = await http().post('/api/employees').send({ name }).expect(201);
+    return res.body.employeeId as number;
+  };
+
   beforeAll(async () => {
     app = await createTestApp();
+    floor2 = await createLocation('HQ Floor 2');
+    warehouse = await createLocation('Warehouse');
+    daniel = await createEmployee('Daniel Tan');
   });
 
   afterAll(async () => {
@@ -74,20 +99,23 @@ describe('Assets (e2e)', () => {
   it('runs the full create, read, update, delete cycle', async () => {
     const created = await http()
       .post('/api/assets')
-      .send(newAsset({ categoryCode: 'lap' }))
+      .send(newAsset())
       .expect(201);
     const assetId = created.body.assetId as number;
     expect(created.body).toMatchObject({
       assetId: expect.any(Number),
       serialNumber: 'SN-001',
-      categoryCode: 'LAP',
-      category: { code: 'LAP', name: 'Laptop' },
+      categoryId: LAPTOP,
+      category: { categoryId: LAPTOP, name: 'Laptop' },
       description: 'Latitude 7440',
       brand: 'Dell',
-      location: 'HQ Floor 2',
+      holderType: 'location',
+      holderId: floor2,
+      holderName: 'HQ Floor 2',
       version: 1,
     });
     expect(created.body).not.toHaveProperty('deletedAt');
+    expect(created.body).not.toHaveProperty('location');
     expect(new Date(created.body.createdAt).toString()).not.toBe(
       'Invalid Date',
     );
@@ -96,36 +124,43 @@ describe('Assets (e2e)', () => {
     );
 
     const one = await http().get(`/api/assets/${assetId}`).expect(200);
-    expect(one.body.category).toEqual({ code: 'LAP', name: 'Laptop' });
+    expect(one.body.category).toEqual({ categoryId: LAPTOP, name: 'Laptop' });
+    expect(one.body.holderName).toBe('HQ Floor 2');
     expect(one.body.version).toBe(1);
 
     const list = await http().get('/api/assets').expect(200);
     expect(list.body).toHaveLength(1);
-    expect(list.body[0].category).toEqual({ code: 'LAP', name: 'Laptop' });
+    expect(list.body[0]).toMatchObject({
+      category: { categoryId: LAPTOP, name: 'Laptop' },
+      holderName: 'HQ Floor 2',
+    });
 
     // Only the fields that are sent change, and the version goes up by 1.
     const moved = await http()
       .patch(`/api/assets/${assetId}`)
-      .send({ location: 'Warehouse', version: 1 })
+      .send({ holderType: 'location', holderId: warehouse, version: 1 })
       .expect(200);
     expect(moved.body).toMatchObject({
       serialNumber: 'SN-001',
-      categoryCode: 'LAP',
+      categoryId: LAPTOP,
       description: 'Latitude 7440',
       brand: 'Dell',
-      location: 'Warehouse',
+      holderType: 'location',
+      holderId: warehouse,
+      holderName: 'Warehouse',
       version: 2,
     });
 
     const recategorised = await http()
       .patch(`/api/assets/${assetId}`)
-      .send({ categoryCode: 'mon', version: 2 })
+      .send({ categoryId: MONITOR, version: 2 })
       .expect(200);
-    expect(recategorised.body.categoryCode).toBe('MON');
+    expect(recategorised.body.categoryId).toBe(MONITOR);
     expect(recategorised.body.category).toEqual({
-      code: 'MON',
+      categoryId: MONITOR,
       name: 'Monitor',
     });
+    expect(recategorised.body.holderName).toBe('Warehouse');
     expect(recategorised.body.version).toBe(3);
 
     const cleared = await http()
@@ -138,6 +173,183 @@ describe('Assets (e2e)', () => {
     await http().delete(`/api/assets/${assetId}?version=4`).expect(204);
     await http().get(`/api/assets/${assetId}`).expect(404);
     await http().delete(`/api/assets/${assetId}?version=4`).expect(404);
+  });
+
+  describe('holder', () => {
+    it('lends an asset to an employee, and brings it back to a location', async () => {
+      const { assetId } = await createAsset({
+        serialNumber: 'SN-LOAN',
+        holderType: 'employee',
+        holderId: daniel,
+      });
+      const url = `/api/assets/${assetId}`;
+      expect((await http().get(url).expect(200)).body).toMatchObject({
+        holderType: 'employee',
+        holderId: daniel,
+        holderName: 'Daniel Tan',
+      });
+
+      const back = await http()
+        .patch(url)
+        .send({ holderType: 'location', holderId: floor2, version: 1 })
+        .expect(200);
+      expect(back.body).toMatchObject({
+        holderType: 'location',
+        holderId: floor2,
+        holderName: 'HQ Floor 2',
+        version: 2,
+      });
+
+      await removeAsset(assetId);
+    });
+
+    it('tells an employee and a location with the same ID apart', async () => {
+      // The IDs come from two tables, so one number can be both. (There are
+      // more locations than employees so far.)
+      const sameId = await createLocation('Same ID place');
+      let employeeId = 0;
+      while (employeeId < sameId) {
+        employeeId = await createEmployee('Same ID person');
+      }
+      expect(employeeId).toBe(sameId);
+
+      const atLocation = await createAsset({
+        serialNumber: 'SN-SAME-L',
+        holderType: 'location',
+        holderId: sameId,
+      });
+      const withEmployee = await createAsset({
+        serialNumber: 'SN-SAME-E',
+        holderType: 'employee',
+        holderId: sameId,
+      });
+      const names = async (assetId: number) =>
+        (await http().get(`/api/assets/${assetId}`).expect(200)).body
+          .holderName as string;
+      expect(await names(atLocation.assetId)).toBe('Same ID place');
+      expect(await names(withEmployee.assetId)).toBe('Same ID person');
+
+      await removeAsset(atLocation.assetId);
+      await removeAsset(withEmployee.assetId);
+    });
+
+    it("shows the holder's current name after it is renamed", async () => {
+      const employeeId = await createEmployee('Old Name');
+      const { assetId } = await createAsset({
+        serialNumber: 'SN-RENAME',
+        holderType: 'employee',
+        holderId: employeeId,
+      });
+
+      await http()
+        .patch(`/api/employees/${employeeId}`)
+        .send({ name: 'New Name' })
+        .expect(200);
+      const asset = await http().get(`/api/assets/${assetId}`).expect(200);
+      expect(asset.body.holderName).toBe('New Name');
+      expect(asset.body.version).toBe(1); // the asset itself did not change
+
+      await removeAsset(assetId);
+    });
+
+    it('rejects an unknown or deleted holder with 400', async () => {
+      const unknown = await http()
+        .post('/api/assets')
+        .send(newAsset({ serialNumber: 'SN-BADH', holderId: 9999 }))
+        .expect(400);
+      expect(unknown.body.message).toBe('Location 9999 does not exist');
+
+      const unknownEmployee = await http()
+        .post('/api/assets')
+        .send(
+          newAsset({
+            serialNumber: 'SN-BADH',
+            holderType: 'employee',
+            holderId: 9999,
+          }),
+        )
+        .expect(400);
+      expect(unknownEmployee.body.message).toBe('Employee 9999 does not exist');
+
+      const gone = await createEmployee('Left Company');
+      await http().delete(`/api/employees/${gone}`).expect(204);
+      const deleted = await http()
+        .post('/api/assets')
+        .send(
+          newAsset({
+            serialNumber: 'SN-BADH',
+            holderType: 'employee',
+            holderId: gone,
+          }),
+        )
+        .expect(400);
+      expect(deleted.body.message).toBe(
+        'Employee Left Company has been deleted',
+      );
+
+      const { assetId } = await createAsset({ serialNumber: 'SN-MOVE-BAD' });
+      const move = await http()
+        .patch(`/api/assets/${assetId}`)
+        .send({ holderType: 'employee', holderId: gone, version: 1 })
+        .expect(400);
+      expect(move.body.message).toBe('Employee Left Company has been deleted');
+      await removeAsset(assetId);
+    });
+
+    it('rejects a missing or invalid holderType or holderId with 400', async () => {
+      for (const holder of [
+        { holderType: undefined },
+        { holderId: undefined },
+        { holderType: 'room' },
+        { holderType: null },
+        { holderId: '1' },
+        { holderId: 0 },
+        { holderId: 1.5 },
+      ]) {
+        await http()
+          .post('/api/assets')
+          .send(newAsset({ serialNumber: 'SN-BADH', ...holder }))
+          .expect(400);
+      }
+      const room = await http()
+        .post('/api/assets')
+        .send(newAsset({ serialNumber: 'SN-BADH', holderType: 'room' }))
+        .expect(400);
+      expect(room.body.message).toContain(
+        'holderType must be one of the following values: employee, location',
+      );
+
+      // The old free-text location is gone, and so is writing the name.
+      const location = await http()
+        .post('/api/assets')
+        .send(newAsset({ serialNumber: 'SN-BADH', location: 'HQ' }))
+        .expect(400);
+      expect(location.body.message).toContain(
+        'property location should not exist',
+      );
+      await http()
+        .post('/api/assets')
+        .send(newAsset({ serialNumber: 'SN-BADH', holderName: 'HQ' }))
+        .expect(400);
+    });
+
+    it('takes holderType and holderId only together in a PATCH', async () => {
+      const { assetId } = await createAsset({ serialNumber: 'SN-PAIR' });
+      const url = `/api/assets/${assetId}`;
+
+      for (const half of [{ holderType: 'employee' }, { holderId: daniel }]) {
+        const res = await http()
+          .patch(url)
+          .send({ ...half, version: 1 })
+          .expect(400);
+        expect(res.body.message).toBe(
+          'Send holderType and holderId together, or neither',
+        );
+      }
+      expect((await http().get(url).expect(200)).body.version).toBe(1);
+
+      await removeAsset(assetId);
+    });
   });
 
   describe('soft delete', () => {
@@ -164,7 +376,7 @@ describe('Assets (e2e)', () => {
 
       await http()
         .patch(`/api/assets/${assetId}`)
-        .send({ location: 'Warehouse', version })
+        .send({ brand: 'HP', version })
         .expect(404);
       await http()
         .delete(`/api/assets/${assetId}?version=${version}`)
@@ -191,7 +403,7 @@ describe('Assets (e2e)', () => {
       try {
         await http()
           .patch(`/api/assets/${assetId}`)
-          .send({ location: 'Changed after delete', version: deleted.version })
+          .send({ brand: 'Changed after delete', version: deleted.version })
           .expect(404);
         expect(check).toHaveBeenCalled(); // the request did get past the check
       } finally {
@@ -216,23 +428,6 @@ describe('Assets (e2e)', () => {
         .expect(409);
       await removeAsset(second.assetId);
     });
-
-    it('keeps a category in use while deleted assets point to it', async () => {
-      const { assetId } = await createAsset({
-        serialNumber: 'SN-INUSE',
-        categoryCode: 'PRN',
-      });
-
-      const inUse = await http().delete('/api/categories/PRN').expect(409);
-      expect(inUse.body.message).toBe('Category PRN is used by 1 asset');
-
-      await removeAsset(assetId);
-
-      const stillInUse = await http().delete('/api/categories/PRN').expect(409);
-      expect(stillInUse.body.message).toBe(
-        'Category PRN is used by 1 deleted asset',
-      );
-    });
   });
 
   describe('version check on update', () => {
@@ -240,19 +435,13 @@ describe('Assets (e2e)', () => {
       const { assetId } = await createAsset({ serialNumber: 'SN-NOVER' });
       const url = `/api/assets/${assetId}`;
 
-      const missing = await http()
-        .patch(url)
-        .send({ location: 'Warehouse' })
-        .expect(400);
+      const missing = await http().patch(url).send({ brand: 'HP' }).expect(400);
       expect(missing.body.message).toContain(
         'version must be an integer number',
       );
-      await http().patch(url).send({ location: 'X', version: '1' }).expect(400);
-      await http().patch(url).send({ location: 'X', version: 0 }).expect(400);
-      await http()
-        .patch(url)
-        .send({ location: 'X', version: null })
-        .expect(400);
+      await http().patch(url).send({ brand: 'X', version: '1' }).expect(400);
+      await http().patch(url).send({ brand: 'X', version: 0 }).expect(400);
+      await http().patch(url).send({ brand: 'X', version: null }).expect(400);
 
       await removeAsset(assetId);
     });
@@ -262,15 +451,12 @@ describe('Assets (e2e)', () => {
       const url = `/api/assets/${assetId}`;
 
       // Two people open the asset at version 1. The first one saves.
-      await http()
-        .patch(url)
-        .send({ location: 'Floor 1', version: 1 })
-        .expect(200);
+      await http().patch(url).send({ brand: 'HP', version: 1 }).expect(200);
 
       // The second one saves on top of version 1: rejected, nothing changes.
       const stale = await http()
         .patch(url)
-        .send({ location: 'Floor 9', version: 1 })
+        .send({ brand: 'Lenovo', version: 1 })
         .expect(409);
       expect(stale.body).toEqual({
         statusCode: 409,
@@ -281,14 +467,14 @@ describe('Assets (e2e)', () => {
           'but it is now at version 2. Reload it and try again.',
       });
       const current = await http().get(url).expect(200);
-      expect(current.body).toMatchObject({ location: 'Floor 1', version: 2 });
+      expect(current.body).toMatchObject({ brand: 'HP', version: 2 });
 
       // After reloading, they save on top of version 2: accepted.
       const retried = await http()
         .patch(url)
-        .send({ location: 'Floor 9', version: 2 })
+        .send({ brand: 'Lenovo', version: 2 })
         .expect(200);
-      expect(retried.body).toMatchObject({ location: 'Floor 9', version: 3 });
+      expect(retried.body).toMatchObject({ brand: 'Lenovo', version: 3 });
 
       await removeAsset(assetId);
     });
@@ -332,7 +518,7 @@ describe('Assets (e2e)', () => {
       // Someone updates the asset after it was loaded at version 1.
       await http()
         .patch(url)
-        .send({ location: 'Moved', version: 1 })
+        .send({ holderType: 'location', holderId: warehouse, version: 1 })
         .expect(200);
 
       const stale = await http().delete(`${url}?version=1`).expect(409);
@@ -365,12 +551,26 @@ describe('Assets (e2e)', () => {
     await removeAsset(res.body.assetId);
   });
 
-  it('rejects an unknown categoryCode with 400', async () => {
+  it('rejects an unknown or non-numeric categoryId with 400', async () => {
     const res = await http()
       .post('/api/assets')
-      .send(newAsset({ serialNumber: 'SN-BADCAT', categoryCode: 'XYZ' }))
+      .send(newAsset({ serialNumber: 'SN-BADCAT', categoryId: 999 }))
       .expect(400);
-    expect(res.body.message).toBe('Category XYZ does not exist');
+    expect(res.body.message).toBe('Category 999 does not exist');
+
+    for (const categoryId of ['1', 'LAP', 1.5, 0, null]) {
+      await http()
+        .post('/api/assets')
+        .send(newAsset({ serialNumber: 'SN-BADCAT', categoryId }))
+        .expect(400);
+    }
+    const code = await http()
+      .post('/api/assets')
+      .send({ ...newAsset({ categoryId: undefined }), categoryCode: 'LAP' })
+      .expect(400);
+    expect(code.body.message).toContain(
+      'property categoryCode should not exist',
+    );
   });
 
   it('rejects a missing required field with 400', async () => {
@@ -414,16 +614,17 @@ describe('Assets (e2e)', () => {
     const { assetId } = await createAsset({ serialNumber: 'SN-PATCH' });
     const url = `/api/assets/${assetId}`;
 
-    await http()
-      .patch(url)
-      .send({ categoryCode: 'XYZ', version: 1 })
-      .expect(400);
+    await http().patch(url).send({ categoryId: 999, version: 1 }).expect(400);
     await http()
       .patch(url)
       .send({ serialNumber: null, version: 1 })
       .expect(400);
     await http().patch(url).send({ brand: '', version: 1 }).expect(400);
     await http().patch(url).send({ assetId: 5, version: 1 }).expect(400);
+    await http()
+      .patch(url)
+      .send({ holderType: null, holderId: null, version: 1 })
+      .expect(400);
 
     await removeAsset(assetId);
   });

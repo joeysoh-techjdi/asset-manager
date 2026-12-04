@@ -8,23 +8,49 @@ import { getRepositoryToken } from '@nestjs/typeorm';
 import { IsNull, QueryFailedError } from 'typeorm';
 import { vi } from 'vitest';
 import { Category } from '../categories/entities/category.entity.js';
+import { Employee } from '../employees/entities/employee.entity.js';
+import { Location } from '../locations/entities/location.entity.js';
 import { AssetsService } from './assets.service.js';
 import { CreateAssetDto } from './dto/create-asset.dto.js';
 import { UpdateAssetDto } from './dto/update-asset.dto.js';
-import { Asset } from './entities/asset.entity.js';
+import { Asset, HolderType } from './entities/asset.entity.js';
 
-const laptop: Category = { code: 'LAP', name: 'Laptop' };
-const monitor: Category = { code: 'MON', name: 'Monitor' };
+const laptop: Category = { categoryId: 1, name: 'Laptop' };
+const monitor: Category = { categoryId: 3, name: 'Monitor' };
+const floor2 = { locationId: 2, description: 'HQ Floor 2' } satisfies Location;
+const daniel = { employeeId: 7, name: 'Daniel Tan' } satisfies Employee;
+const deleted = new Date('2026-12-03T09:00:00Z');
+
+/** How the service looks a category up: deleted ones too, to name them. */
+const categoryLookup = (categoryId: number) => ({
+  select: { categoryId: true, name: true, deletedAt: true },
+  where: { categoryId },
+  withDeleted: true,
+});
+
+/** The same for a holder. */
+const locationLookup = (locationId: number) => ({
+  select: { locationId: true, description: true, deletedAt: true },
+  where: { locationId },
+  withDeleted: true,
+});
+const employeeLookup = (employeeId: number) => ({
+  select: { employeeId: true, name: true, deletedAt: true },
+  where: { employeeId },
+  withDeleted: true,
+});
 
 function anAsset(overrides: Partial<Asset> = {}): Asset {
   return {
     assetId: 1,
     serialNumber: 'SN-001',
-    categoryCode: 'LAP',
+    categoryId: 1,
     category: laptop,
     description: 'Latitude 7440',
     brand: 'Dell',
-    location: 'HQ Floor 2',
+    holderType: HolderType.Location,
+    holderId: 2,
+    holderName: 'HQ Floor 2',
     version: 1,
     createdAt: new Date('2026-12-02T09:00:00Z'),
     updatedAt: new Date('2026-12-02T09:00:00Z'),
@@ -34,10 +60,11 @@ function anAsset(overrides: Partial<Asset> = {}): Asset {
 
 const createDto = {
   serialNumber: 'SN-001',
-  categoryCode: 'LAP',
+  categoryId: 1,
   description: 'Latitude 7440',
   brand: 'Dell',
-  location: 'HQ Floor 2',
+  holderType: HolderType.Location,
+  holderId: 2,
 } satisfies CreateAssetDto;
 
 /** The WHERE of the guarded UPDATE for asset 1 at the given version. */
@@ -57,16 +84,23 @@ describe('AssetsService', () => {
     softDelete: vi.fn(),
     delete: vi.fn(),
   };
-  const categoryRepo = { findOneBy: vi.fn() };
+  const categoryRepo = { findOne: vi.fn() };
+  const employeeRepo = { findOne: vi.fn() };
+  const locationRepo = { findOne: vi.fn() };
   let service: AssetsService;
 
   beforeEach(async () => {
     vi.resetAllMocks();
+    // Every holder exists unless a test says otherwise.
+    employeeRepo.findOne.mockResolvedValue(daniel);
+    locationRepo.findOne.mockResolvedValue(floor2);
     const moduleRef = await Test.createTestingModule({
       providers: [
         AssetsService,
         { provide: getRepositoryToken(Asset), useValue: assetRepo },
         { provide: getRepositoryToken(Category), useValue: categoryRepo },
+        { provide: getRepositoryToken(Employee), useValue: employeeRepo },
+        { provide: getRepositoryToken(Location), useValue: locationRepo },
       ],
     }).compile();
     service = moduleRef.get(AssetsService);
@@ -75,7 +109,7 @@ describe('AssetsService', () => {
   describe('create', () => {
     it('inserts and returns the asset with its category', async () => {
       assetRepo.existsBy.mockResolvedValue(false);
-      categoryRepo.findOneBy.mockResolvedValue(laptop);
+      categoryRepo.findOne.mockResolvedValue(laptop);
       assetRepo.insert.mockResolvedValue({ identifiers: [{ assetId: 1 }] });
       assetRepo.findOneBy.mockResolvedValue(anAsset());
 
@@ -83,19 +117,82 @@ describe('AssetsService', () => {
 
       expect(created.category).toEqual(laptop);
       expect(created.version).toBe(1);
+      expect(categoryRepo.findOne).toHaveBeenCalledWith(categoryLookup(1));
+      expect(locationRepo.findOne).toHaveBeenCalledWith(locationLookup(2));
+      expect(employeeRepo.findOne).not.toHaveBeenCalled();
       expect(assetRepo.insert).toHaveBeenCalledWith({
         serialNumber: 'SN-001',
-        categoryCode: 'LAP',
+        categoryId: 1,
         description: 'Latitude 7440',
         brand: 'Dell',
-        location: 'HQ Floor 2',
+        holderType: 'location',
+        holderId: 2,
       });
       expect(assetRepo.findOneBy).toHaveBeenCalledWith({ assetId: 1 });
     });
 
+    it('lends the asset to an employee', async () => {
+      assetRepo.existsBy.mockResolvedValue(false);
+      categoryRepo.findOne.mockResolvedValue(laptop);
+      assetRepo.insert.mockResolvedValue({ identifiers: [{ assetId: 1 }] });
+      assetRepo.findOneBy.mockResolvedValue(anAsset());
+
+      await service.create({
+        ...createDto,
+        holderType: HolderType.Employee,
+        holderId: 7,
+      });
+
+      expect(employeeRepo.findOne).toHaveBeenCalledWith(employeeLookup(7));
+      expect(locationRepo.findOne).not.toHaveBeenCalled();
+      expect(assetRepo.insert).toHaveBeenCalledWith(
+        expect.objectContaining({ holderType: 'employee', holderId: 7 }),
+      );
+    });
+
+    it('rejects an unknown location or employee with 400', async () => {
+      assetRepo.existsBy.mockResolvedValue(false);
+      categoryRepo.findOne.mockResolvedValue(laptop);
+      locationRepo.findOne.mockResolvedValue(null);
+      employeeRepo.findOne.mockResolvedValue(null);
+
+      await expect(
+        service.create({ ...createDto, holderId: 99 }),
+      ).rejects.toThrow(new BadRequestException('Location 99 does not exist'));
+      await expect(
+        service.create({
+          ...createDto,
+          holderType: HolderType.Employee,
+          holderId: 99,
+        }),
+      ).rejects.toThrow(new BadRequestException('Employee 99 does not exist'));
+      expect(assetRepo.insert).not.toHaveBeenCalled();
+    });
+
+    it('rejects a deleted location or employee with 400, naming it', async () => {
+      assetRepo.existsBy.mockResolvedValue(false);
+      categoryRepo.findOne.mockResolvedValue(laptop);
+      locationRepo.findOne.mockResolvedValue({ ...floor2, deletedAt: deleted });
+      employeeRepo.findOne.mockResolvedValue({ ...daniel, deletedAt: deleted });
+
+      await expect(service.create(createDto)).rejects.toThrow(
+        new BadRequestException('Location HQ Floor 2 has been deleted'),
+      );
+      await expect(
+        service.create({
+          ...createDto,
+          holderType: HolderType.Employee,
+          holderId: 7,
+        }),
+      ).rejects.toThrow(
+        new BadRequestException('Employee Daniel Tan has been deleted'),
+      );
+      expect(assetRepo.insert).not.toHaveBeenCalled();
+    });
+
     it('stores a missing description as null', async () => {
       assetRepo.existsBy.mockResolvedValue(false);
-      categoryRepo.findOneBy.mockResolvedValue(laptop);
+      categoryRepo.findOne.mockResolvedValue(laptop);
       assetRepo.insert.mockResolvedValue({ identifiers: [{ assetId: 1 }] });
       assetRepo.findOneBy.mockResolvedValue(anAsset({ description: null }));
 
@@ -114,19 +211,35 @@ describe('AssetsService', () => {
       expect(assetRepo.insert).not.toHaveBeenCalled();
     });
 
-    it('rejects an unknown categoryCode with 400', async () => {
+    it('rejects an unknown categoryId with 400', async () => {
       assetRepo.existsBy.mockResolvedValue(false);
-      categoryRepo.findOneBy.mockResolvedValue(null);
+      categoryRepo.findOne.mockResolvedValue(null);
 
       await expect(
-        service.create({ ...createDto, categoryCode: 'XYZ' }),
-      ).rejects.toThrow(new BadRequestException('Category XYZ does not exist'));
+        service.create({ ...createDto, categoryId: 99 }),
+      ).rejects.toThrow(new BadRequestException('Category 99 does not exist'));
+      expect(assetRepo.insert).not.toHaveBeenCalled();
+    });
+
+    it('rejects a deleted category with 400, naming it', async () => {
+      assetRepo.existsBy.mockResolvedValue(false);
+      categoryRepo.findOne.mockResolvedValue({
+        categoryId: 6,
+        name: 'Keyboard',
+        deletedAt: deleted,
+      });
+
+      await expect(
+        service.create({ ...createDto, categoryId: 6 }),
+      ).rejects.toThrow(
+        new BadRequestException('Category Keyboard has been deleted'),
+      );
       expect(assetRepo.insert).not.toHaveBeenCalled();
     });
 
     it('maps a unique violation from a race to 409', async () => {
       assetRepo.existsBy.mockResolvedValue(false);
-      categoryRepo.findOneBy.mockResolvedValue(laptop);
+      categoryRepo.findOne.mockResolvedValue(laptop);
       assetRepo.insert.mockRejectedValue(
         new QueryFailedError('INSERT', [], {
           code: 'SQLITE_CONSTRAINT_UNIQUE',
@@ -163,23 +276,25 @@ describe('AssetsService', () => {
     it('updates only the fields that were sent, guarded by the version', async () => {
       assetRepo.findOneBy
         .mockResolvedValueOnce(anAsset())
-        .mockResolvedValueOnce(anAsset({ location: 'Warehouse', version: 2 }));
+        .mockResolvedValueOnce(anAsset({ brand: 'HP', version: 2 }));
       assetRepo.update.mockResolvedValue({ affected: 1 });
 
       // DTO instances carry undeclared-but-unsent fields as undefined.
       const dto = {
         serialNumber: undefined,
-        location: 'Warehouse',
+        holderType: undefined,
+        holderId: undefined,
+        brand: 'HP',
         version: 1,
       } as UpdateAssetDto;
       const updated = await service.update(1, dto);
 
       // `version` itself is not in the SET: TypeORM adds version = version + 1.
       expect(assetRepo.update).toHaveBeenCalledWith(guard(1), {
-        location: 'Warehouse',
+        brand: 'HP',
       });
-      expect(updated.location).toBe('Warehouse');
-      expect(updated.brand).toBe('Dell');
+      expect(updated.brand).toBe('HP');
+      expect(updated.serialNumber).toBe('SN-001');
       expect(updated.version).toBe(2);
     });
 
@@ -187,7 +302,7 @@ describe('AssetsService', () => {
       assetRepo.findOneBy.mockResolvedValue(anAsset({ version: 3 }));
 
       const error = await service
-        .update(1, { location: 'Warehouse', version: 2 })
+        .update(1, { brand: 'HP', version: 2 })
         .catch((e: unknown) => e);
 
       expect(error).toBeInstanceOf(ConflictException);
@@ -223,7 +338,7 @@ describe('AssetsService', () => {
       assetRepo.update.mockResolvedValue({ affected: 0 });
 
       const error = await service
-        .update(1, { location: 'Warehouse', version: 1 })
+        .update(1, { brand: 'HP', version: 1 })
         .catch((e: unknown) => e);
 
       expect(error).toBeInstanceOf(ConflictException);
@@ -239,7 +354,7 @@ describe('AssetsService', () => {
       assetRepo.update.mockResolvedValue({ affected: 0 });
 
       await expect(
-        service.update(1, { location: 'Warehouse', version: 1 }),
+        service.update(1, { brand: 'HP', version: 1 }),
       ).rejects.toThrow(new NotFoundException('Asset 1 not found'));
     });
 
@@ -263,35 +378,114 @@ describe('AssetsService', () => {
       expect(assetRepo.existsBy).not.toHaveBeenCalled();
     });
 
-    it('changes the category when a new categoryCode is sent', async () => {
+    it('changes the category when a new categoryId is sent', async () => {
       assetRepo.findOneBy
         .mockResolvedValueOnce(anAsset())
         .mockResolvedValueOnce(
-          anAsset({ categoryCode: 'MON', category: monitor, version: 2 }),
+          anAsset({ categoryId: 3, category: monitor, version: 2 }),
         );
-      categoryRepo.findOneBy.mockResolvedValue(monitor);
+      categoryRepo.findOne.mockResolvedValue(monitor);
       assetRepo.update.mockResolvedValue({ affected: 1 });
 
       const updated = await service.update(1, {
-        categoryCode: 'MON',
+        categoryId: 3,
         version: 1,
       });
 
-      expect(categoryRepo.findOneBy).toHaveBeenCalledWith({ code: 'MON' });
+      expect(categoryRepo.findOne).toHaveBeenCalledWith(categoryLookup(3));
       expect(assetRepo.update).toHaveBeenCalledWith(guard(1), {
-        categoryCode: 'MON',
+        categoryId: 3,
       });
       expect(updated.category).toEqual(monitor);
     });
 
-    it('rejects an unknown categoryCode with 400', async () => {
+    it('rejects an unknown or deleted categoryId with 400', async () => {
       assetRepo.findOneBy.mockResolvedValue(anAsset());
-      categoryRepo.findOneBy.mockResolvedValue(null);
+      categoryRepo.findOne.mockResolvedValueOnce(null).mockResolvedValueOnce({
+        categoryId: 6,
+        name: 'Keyboard',
+        deletedAt: deleted,
+      });
 
       await expect(
-        service.update(1, { categoryCode: 'XYZ', version: 1 }),
-      ).rejects.toThrow(new BadRequestException('Category XYZ does not exist'));
+        service.update(1, { categoryId: 99, version: 1 }),
+      ).rejects.toThrow(new BadRequestException('Category 99 does not exist'));
+      await expect(
+        service.update(1, { categoryId: 6, version: 1 }),
+      ).rejects.toThrow(
+        new BadRequestException('Category Keyboard has been deleted'),
+      );
       expect(assetRepo.update).not.toHaveBeenCalled();
+    });
+
+    it('moves the asset to another holder', async () => {
+      assetRepo.findOneBy
+        .mockResolvedValueOnce(anAsset())
+        .mockResolvedValueOnce(
+          anAsset({
+            holderType: HolderType.Employee,
+            holderId: 7,
+            holderName: 'Daniel Tan',
+            version: 2,
+          }),
+        );
+      assetRepo.update.mockResolvedValue({ affected: 1 });
+
+      const updated = await service.update(1, {
+        holderType: HolderType.Employee,
+        holderId: 7,
+        version: 1,
+      });
+
+      expect(employeeRepo.findOne).toHaveBeenCalledWith(employeeLookup(7));
+      expect(assetRepo.update).toHaveBeenCalledWith(guard(1), {
+        holderType: 'employee',
+        holderId: 7,
+      });
+      expect(updated.holderName).toBe('Daniel Tan');
+    });
+
+    it('rejects holderType without holderId, and the other way round, with 400', async () => {
+      const message = 'Send holderType and holderId together, or neither';
+
+      await expect(
+        service.update(1, { holderType: HolderType.Employee, version: 1 }),
+      ).rejects.toThrow(new BadRequestException(message));
+      await expect(
+        service.update(1, { holderId: 7, version: 1 }),
+      ).rejects.toThrow(new BadRequestException(message));
+      expect(assetRepo.findOneBy).not.toHaveBeenCalled();
+      expect(assetRepo.update).not.toHaveBeenCalled();
+    });
+
+    it('rejects a holder that is unknown or deleted with 400', async () => {
+      assetRepo.findOneBy.mockResolvedValue(anAsset());
+      employeeRepo.findOne
+        .mockResolvedValueOnce(null)
+        .mockResolvedValueOnce({ ...daniel, deletedAt: deleted });
+
+      const move = { holderType: HolderType.Employee, version: 1 };
+      await expect(
+        service.update(1, { ...move, holderId: 99 }),
+      ).rejects.toThrow(new BadRequestException('Employee 99 does not exist'));
+      await expect(service.update(1, { ...move, holderId: 7 })).rejects.toThrow(
+        new BadRequestException('Employee Daniel Tan has been deleted'),
+      );
+      expect(assetRepo.update).not.toHaveBeenCalled();
+    });
+
+    it('maps a foreign key violation from a race to 400', async () => {
+      assetRepo.findOneBy.mockResolvedValue(anAsset());
+      categoryRepo.findOne.mockResolvedValue(monitor);
+      assetRepo.update.mockRejectedValue(
+        new QueryFailedError('UPDATE', [], {
+          code: 'SQLITE_CONSTRAINT_FOREIGNKEY',
+        } as unknown as Error),
+      );
+
+      await expect(
+        service.update(1, { categoryId: 3, version: 1 }),
+      ).rejects.toThrow(new BadRequestException('Category 3 does not exist'));
     });
 
     it('can clear the description with null', async () => {
@@ -308,7 +502,7 @@ describe('AssetsService', () => {
       assetRepo.findOneBy.mockResolvedValue(null);
 
       await expect(
-        service.update(99, { location: 'Warehouse', version: 1 }),
+        service.update(99, { brand: 'HP', version: 1 }),
       ).rejects.toBeInstanceOf(NotFoundException);
       expect(assetRepo.update).not.toHaveBeenCalled();
     });

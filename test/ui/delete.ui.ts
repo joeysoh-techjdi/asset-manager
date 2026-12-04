@@ -60,7 +60,7 @@ test('refuses a stale version, then deletes at the latest', async ({
   const asset = await api.create(LAPTOP);
   await ui.goto();
   // Someone else updates it after the table has loaded.
-  const other = await api.update(asset, { location: 'Moved by someone else' });
+  const other = await api.update(asset, { brand: 'Changed by someone else' });
 
   await ui.deleteButton('SN-UI-1').click();
   await expect(ui.pageError).toHaveText(

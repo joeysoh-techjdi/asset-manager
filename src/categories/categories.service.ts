@@ -6,23 +6,24 @@ import {
   OnApplicationBootstrap,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Not, Repository } from 'typeorm';
+import { IsNull, Not, Repository } from 'typeorm';
 import { Asset } from '../assets/entities/asset.entity.js';
-import {
-  isForeignKeyViolation,
-  isUniqueViolation,
-} from '../common/sqlite-errors.js';
+import { itOrThem, plural } from '../common/plural.js';
+import { isUniqueViolation } from '../common/sqlite-errors.js';
 import { CreateCategoryDto } from './dto/create-category.dto.js';
 import { UpdateCategoryDto } from './dto/update-category.dto.js';
 import { Category } from './entities/category.entity.js';
 
-/** Added on first start so the UI's category drop-down is not empty. */
-export const DEFAULT_CATEGORIES: readonly Category[] = [
-  { code: 'LAP', name: 'Laptop' },
-  { code: 'DSK', name: 'Desktop' },
-  { code: 'MON', name: 'Monitor' },
-  { code: 'PHN', name: 'Phone' },
-  { code: 'PRN', name: 'Printer' },
+/**
+ * Added to a new database so the UI's category drop-down is not empty. They
+ * are added in this order, so they get IDs 1 to 5.
+ */
+export const DEFAULT_CATEGORY_NAMES: readonly string[] = [
+  'Laptop',
+  'Desktop',
+  'Monitor',
+  'Phone',
+  'Printer',
 ];
 
 @Injectable()
@@ -40,105 +41,109 @@ export class CategoriesService implements OnApplicationBootstrap {
     await this.seedDefaults();
   }
 
-  /** Inserts the default categories, but only when the table is empty. */
+  /**
+   * Inserts the default categories, but only into a new database: deleted
+   * categories count, so deleting every category does not bring them back.
+   */
   async seedDefaults(): Promise<void> {
-    if ((await this.categories.count()) > 0) return;
+    if ((await this.categories.count({ withDeleted: true })) > 0) return;
     await this.categories.insert(
-      DEFAULT_CATEGORIES.map(({ code, name }) => ({ code, name })),
+      DEFAULT_CATEGORY_NAMES.map((name) => ({ name })),
     );
-    this.logger.log(`Added ${DEFAULT_CATEGORIES.length} default categories`);
+    this.logger.log(
+      `Added ${DEFAULT_CATEGORY_NAMES.length} default categories`,
+    );
   }
 
   async create(dto: CreateCategoryDto): Promise<Category> {
-    const { code, name } = dto;
-    const existing = await this.categories.findOneBy([{ code }, { name }]);
-    if (existing) {
-      throw new ConflictException(
-        existing.code === code
-          ? `Category code ${code} already exists`
-          : `Category name ${name} already exists`,
-      );
+    const { name } = dto;
+    if (await this.categories.existsBy({ name })) {
+      throw this.duplicateName(name);
     }
-    // insert(), not save(): the primary key is not generated, so save() would
-    // silently overwrite an existing category with the same code.
+    let categoryId: number;
     try {
-      await this.categories.insert({ code, name });
+      const result = await this.categories.insert({ name });
+      categoryId = (result.identifiers[0] as Pick<Category, 'categoryId'>)
+        .categoryId;
     } catch (error) {
-      throw this.mapDatabaseError(error);
+      throw this.mapDatabaseError(error, name);
     }
-    return { code, name };
+    return { categoryId, name };
   }
 
+  /** The categories that are not deleted, by name. */
   findAll(): Promise<Category[]> {
     return this.categories.find({ order: { name: 'ASC' } });
   }
 
-  async findOne(code: string): Promise<Category> {
-    const normalized = code.trim().toUpperCase();
-    const category = await this.categories.findOneBy({ code: normalized });
-    if (!category) {
-      throw new NotFoundException(`Category ${normalized} not found`);
-    }
+  /** 404 for a deleted category too. */
+  async findOne(categoryId: number): Promise<Category> {
+    const category = await this.categories.findOneBy({ categoryId });
+    if (!category) throw this.notFound(categoryId);
     return category;
   }
 
-  async update(code: string, dto: UpdateCategoryDto): Promise<Category> {
-    const category = await this.findOne(code);
+  async update(categoryId: number, dto: UpdateCategoryDto): Promise<Category> {
+    const category = await this.findOne(categoryId);
     const { name } = dto;
     if (name === undefined || name === category.name) return category;
 
-    if (await this.categories.existsBy({ name, code: Not(category.code) })) {
-      throw new ConflictException(`Category name ${name} already exists`);
+    if (await this.categories.existsBy({ name, categoryId: Not(categoryId) })) {
+      throw this.duplicateName(name);
     }
     try {
+      // deletedAt IS NULL: a category deleted since the check above stays
+      // deleted, and the update answers 404.
       const result = await this.categories.update(
-        { code: category.code },
+        { categoryId, deletedAt: IsNull() },
         { name },
       );
-      if (!result.affected) {
-        throw new NotFoundException(`Category ${category.code} not found`);
-      }
+      if (!result.affected) throw this.notFound(categoryId);
     } catch (error) {
-      throw this.mapDatabaseError(error);
+      throw this.mapDatabaseError(error, name);
     }
-    return { code: category.code, name };
+    return { categoryId, name };
   }
 
-  async remove(code: string): Promise<void> {
-    const category = await this.findOne(code);
-    const where = { categoryCode: category.code };
-    // Soft-deleted assets keep their category (the foreign key still points at
-    // it), so they block the delete too.
-    const total = await this.assets.count({ where, withDeleted: true });
-    if (total > 0) {
-      const active = await this.assets.count({ where });
-      const deleted = total - active;
-      const parts = [
-        active > 0 && plural(active, 'asset'),
-        deleted > 0 && plural(deleted, 'deleted asset'),
-      ].filter(Boolean);
-      throw new ConflictException(
-        `Category ${category.code} is used by ${parts.join(' and ')}`,
-      );
-    }
-    try {
-      await this.categories.delete({ code: category.code });
-    } catch (error) {
-      throw this.mapDatabaseError(error);
-    }
+  /**
+   * Soft delete: sets deletedAt and keeps the row, so deleted assets still
+   * point to it. Refused while an asset that is not deleted uses the
+   * category. One guarded UPDATE does both the check and the delete, so an
+   * asset cannot be added to the category between them.
+   */
+  async remove(categoryId: number): Promise<void> {
+    // softDelete() adds "deletedAt IS NULL" for the category itself.
+    const result = await this.categories
+      .createQueryBuilder()
+      .softDelete()
+      .where('"categoryId" = :categoryId', { categoryId })
+      .andWhere(
+        'NOT EXISTS (SELECT 1 FROM "assets" WHERE "assets"."categoryId" = :categoryId AND "assets"."deletedAt" IS NULL)',
+      )
+      .execute();
+    if (result.affected) return;
+
+    // Nothing was deleted: the category is not there (404), or it is in use.
+    const category = await this.findOne(categoryId);
+    const inUse = await this.assets.count({ where: { categoryId } });
+    throw new ConflictException(
+      inUse > 0
+        ? `Category ${category.name} is used by ${plural(inUse, 'asset')}. ` +
+            `Move ${itOrThem(inUse)} to another category or delete ${itOrThem(inUse)} first.`
+        : // Its last asset was deleted in the meantime.
+          `Category ${category.name} was in use. Try again.`,
+    );
   }
 
-  private mapDatabaseError(error: unknown): unknown {
-    if (isUniqueViolation(error)) {
-      return new ConflictException('Category code or name already exists');
-    }
-    if (isForeignKeyViolation(error)) {
-      return new ConflictException('Category is still used by assets');
-    }
-    return error;
+  private notFound(categoryId: number): NotFoundException {
+    return new NotFoundException(`Category ${categoryId} not found`);
   }
-}
 
-function plural(count: number, noun: string): string {
-  return `${count} ${noun}${count === 1 ? '' : 's'}`;
+  private duplicateName(name: string): ConflictException {
+    return new ConflictException(`Category name ${name} already exists`);
+  }
+
+  private mapDatabaseError(error: unknown, name: string): unknown {
+    return isUniqueViolation(error) ? this.duplicateName(name) : error;
+  }
 }

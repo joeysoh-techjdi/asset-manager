@@ -34,7 +34,8 @@ export class AssetsController {
   @Post()
   @ApiCreatedResponse({ type: Asset, description: 'Asset created' })
   @ApiBadRequestResponse({
-    description: 'Invalid input or unknown categoryCode',
+    description:
+      'Invalid input, or a category or holder (location or employee) that is unknown or deleted',
   })
   @ApiConflictResponse({ description: 'Duplicate serial number' })
   create(@Body() dto: CreateAssetDto): Promise<Asset> {
@@ -62,7 +63,7 @@ export class AssetsController {
   })
   @ApiBadRequestResponse({
     description:
-      'Invalid input, missing version, non-numeric ID or unknown categoryCode',
+      'Invalid input, missing version, non-numeric ID, holderType without holderId (or the other way round), or a category or holder that is unknown or deleted',
   })
   @ApiNotFoundResponse({ description: 'Asset not found (or deleted)' })
   @ApiConflictResponse({

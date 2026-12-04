@@ -1,7 +1,15 @@
-import { IsNotEmpty, IsOptional, IsString, MaxLength } from 'class-validator';
-import { IsCategoryCode } from '../../categories/dto/is-category-code.decorator.js';
+import {
+  IsEnum,
+  IsInt,
+  IsNotEmpty,
+  IsOptional,
+  IsString,
+  MaxLength,
+  Min,
+} from 'class-validator';
+import { HolderType } from '../entities/asset.entity.js';
 
-/** `assetId` and `category` are deliberately not accepted. */
+/** `assetId`, `category` and `holderName` are deliberately not accepted. */
 export class CreateAssetDto {
   /** @example 'SN-001' */
   @IsString()
@@ -10,11 +18,12 @@ export class CreateAssetDto {
   serialNumber: string;
 
   /**
-   * Code of an existing category. Lowercase input is converted to uppercase.
-   * @example 'LAP'
+   * ID of a category that is not deleted.
+   * @example 1
    */
-  @IsCategoryCode()
-  categoryCode: string;
+  @IsInt()
+  @Min(1)
+  categoryId: number;
 
   /**
    * Optional. Send `null` to clear it.
@@ -31,9 +40,20 @@ export class CreateAssetDto {
   @MaxLength(100)
   brand: string;
 
-  /** @example 'HQ Floor 2' */
-  @IsString()
-  @IsNotEmpty()
-  @MaxLength(100)
-  location: string;
+  /**
+   * What holds the asset: `location` (where it is) or `employee` (who it is
+   * on loan to).
+   * @example 'location'
+   */
+  @IsEnum(HolderType)
+  holderType: HolderType;
+
+  /**
+   * The `locationId` or `employeeId`, as `holderType` says, of a location or
+   * employee that is not deleted.
+   * @example 1
+   */
+  @IsInt()
+  @Min(1)
+  holderId: number;
 }

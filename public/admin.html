@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Admin · Asset Management</title>
+    <link rel="stylesheet" href="styles.css" />
+    <script src="common.js" defer></script>
+    <script src="admin.js" defer></script>
+  </head>
+  <body>
+    <header class="page-header">
+      <h1>Admin</h1>
+      <div class="header-actions">
+        <a href="./" class="btn">Back to assets</a>
+      </div>
+    </header>
+
+    <!-- One link per list. The URL's #hash says which list is shown, so each
+         one can be bookmarked, and Back returns to the previous one. -->
+    <nav class="tabs" aria-label="Lists">
+      <a href="#categories" id="tab-categories">Categories</a>
+      <a href="#employees" id="tab-employees">Employees</a>
+      <a href="#locations" id="tab-locations">Locations</a>
+    </nav>
+
+    <main>
+      <p id="page-error" class="error page-error" role="alert" hidden></p>
+
+      <div class="section-header">
+        <h2 id="section-title">Categories</h2>
+        <button type="button" id="add-button" class="btn btn-primary">
+          + Add category
+        </button>
+      </div>
+
+      <div class="table-wrap">
+        <table aria-labelledby="section-title">
+          <thead>
+            <tr>
+              <th scope="col" class="col-id">ID</th>
+              <th scope="col" id="value-header">Name</th>
+              <th scope="col" class="col-actions">Actions</th>
+            </tr>
+          </thead>
+          <tbody id="items-body">
+            <tr>
+              <td colspan="3" class="message-row">Loading…</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </main>
+
+    <dialog id="item-dialog" aria-labelledby="dialog-title">
+      <!-- novalidate: admin.js checks the field itself (blank or spaces-only
+           counts as empty) and shows the problem next to it. -->
+      <form id="item-form" method="dialog" novalidate>
+        <h2 id="dialog-title">Add category</h2>
+
+        <div class="fields">
+          <label for="value">
+            <span id="value-label">Name</span>
+            <span class="required" aria-hidden="true">*</span>
+          </label>
+          <div class="control">
+            <input
+              id="value"
+              name="value"
+              required
+              maxlength="50"
+              autocomplete="off"
+              aria-describedby="value-error"
+            />
+            <p id="value-error" class="error field-error" hidden></p>
+          </div>
+        </div>
+
+        <p id="form-error" class="error form-error" role="alert" hidden></p>
+
+        <div class="dialog-actions">
+          <button type="button" id="cancel-button" class="btn">Cancel</button>
+          <button type="submit" id="save-button" class="btn btn-primary">
+            Save
+          </button>
+        </div>
+      </form>
+    </dialog>
+  </body>
+</html>
