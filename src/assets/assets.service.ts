@@ -16,6 +16,11 @@ import {
 import { Employee } from '../employees/entities/employee.entity.js';
 import { Location } from '../locations/entities/location.entity.js';
 import { CreateAssetDto } from './dto/create-asset.dto.js';
+import {
+  AssetSort,
+  ListAssetsQueryDto,
+  SortOrder,
+} from './dto/list-assets-query.dto.js';
 import { UpdateAssetDto } from './dto/update-asset.dto.js';
 import { Asset, HolderType } from './entities/asset.entity.js';
 
@@ -72,6 +77,45 @@ export class AssetsService {
 
   findAll(): Promise<Asset[]> {
     return this.assets.find({ order: { assetId: 'ASC' } });
+  }
+
+  /**
+   * The assets in the order the query asks for, only one page of them when it
+   * gives a pageSize, and how many there are in all. The database does the
+   * sorting and paging, so only that page is read.
+   */
+  async findPage(
+    query: ListAssetsQueryDto,
+  ): Promise<{ assets: Asset[]; total: number }> {
+    if (query.page !== undefined && query.pageSize === undefined) {
+      throw new BadRequestException('page needs pageSize');
+    }
+    const direction = query.order === SortOrder.Desc ? 'DESC' : 'ASC';
+    // The same rows as find(): assets that are not deleted, each with its
+    // category (a deleted one is left out) and holderName.
+    const select = this.assets
+      .createQueryBuilder('asset')
+      .leftJoinAndSelect('asset.category', 'category');
+    // Brand and category name ignore case, so "acme" sorts among the As. The
+    // asset ID breaks ties, so the order is the same every time, and pages
+    // neither overlap nor skip an asset.
+    if (query.sort === AssetSort.Brand) {
+      select
+        .orderBy('asset.brand COLLATE NOCASE', direction)
+        .addOrderBy('asset.assetId', 'ASC');
+    } else if (query.sort === AssetSort.Category) {
+      select
+        .orderBy('category.name COLLATE NOCASE', direction)
+        .addOrderBy('asset.assetId', 'ASC');
+    } else {
+      select.orderBy('asset.assetId', direction);
+    }
+    if (query.pageSize !== undefined) {
+      const page = query.page ?? 1;
+      select.offset((page - 1) * query.pageSize).limit(query.pageSize);
+    }
+    const [assets, total] = await select.getManyAndCount();
+    return { assets, total };
   }
 
   async findOne(assetId: number): Promise<Asset> {

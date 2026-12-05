@@ -13,8 +13,18 @@ const form = document.getElementById('asset-form');
 const formError = document.getElementById('form-error');
 const categorySelect = document.getElementById('categoryId');
 const holderSelect = document.getElementById('holder');
+const brandSuggestions = document.getElementById('brand-suggestions');
 const cancelButton = document.getElementById('cancel-button');
 const saveButton = document.getElementById('save-button');
+const sortHeaders = [...document.querySelectorAll('th[data-sort]')];
+const pagination = document.getElementById('pagination');
+const pageSizeSelect = document.getElementById('page-size');
+const pageStatus = document.getElementById('page-status');
+const pageNumber = document.getElementById('page-number');
+const firstPageButton = document.getElementById('first-page');
+const previousPageButton = document.getElementById('previous-page');
+const nextPageButton = document.getElementById('next-page');
+const lastPageButton = document.getElementById('last-page');
 
 const COLUMN_COUNT = 7;
 
@@ -168,24 +178,155 @@ function assetRow(asset) {
   return tr;
 }
 
+/**
+ * What the table shows: the assets sorted by `sort` ('category', 'brand', or
+ * null for asset ID) in `order` ('asc' or 'desc'), `pageSize` to a page, page
+ * `page` (from 1) of `lastPage`. The API sorts and pages, so the page holds
+ * one page of assets at a time.
+ */
+const view = { sort: null, order: 'asc', page: 1, pageSize: 10, lastPage: 1 };
+
+/** Counts calls to loadAssets(), so that a response overtaken by a newer one is dropped. */
+let loadCount = 0;
+
+/** Loads the page of assets `view` asks for, and draws it. */
 async function loadAssets() {
+  const load = ++loadCount;
+  const query = new URLSearchParams({
+    page: String(view.page),
+    pageSize: String(view.pageSize),
+  });
+  if (view.sort) {
+    query.set('sort', view.sort);
+    query.set('order', view.order);
+  }
+  let assets;
+  let total;
   try {
-    const assets = await api('GET', '/assets');
-    hideMessage(pageError);
-    if (assets.length === 0) {
-      tableBody.replaceChildren(
-        messageRow('No assets yet. Click Add new to add one.', COLUMN_COUNT),
-      );
-    } else {
-      tableBody.replaceChildren(...assets.map(assetRow));
-    }
+    const response = await apiResponse('GET', `/assets?${query}`);
+    assets = response.data;
+    const header = response.headers.get('X-Total-Count');
+    total = header === null ? assets.length : Number(header);
   } catch (error) {
+    if (load !== loadCount) return;
     showMessage(pageError, `Could not load assets. ${error.message}`);
     tableBody.replaceChildren(
       messageRow('Assets could not be loaded.', COLUMN_COUNT),
     );
+    pagination.hidden = true;
+    return;
+  }
+  if (load !== loadCount) return;
+
+  view.lastPage = Math.max(1, Math.ceil(total / view.pageSize));
+  if (view.page > view.lastPage) {
+    // The page is gone: its assets were deleted, here or by someone else.
+    view.page = view.lastPage;
+    await loadAssets();
+    return;
+  }
+  hideMessage(pageError);
+  if (assets.length === 0) {
+    tableBody.replaceChildren(
+      messageRow('No assets yet. Click Add new to add one.', COLUMN_COUNT),
+    );
+  } else {
+    tableBody.replaceChildren(...assets.map(assetRow));
+  }
+  showPagination(total, assets.length);
+}
+
+/** The bar under the table: where the page is, and the buttons to move. */
+function showPagination(total, shown) {
+  pagination.hidden = total === 0;
+  const first = (view.page - 1) * view.pageSize + 1;
+  const last = first + shown - 1;
+  pageStatus.textContent =
+    shown === 1 ? `${first} of ${total}` : `${first}–${last} of ${total}`;
+  pageNumber.textContent = `Page ${view.page} of ${view.lastPage}`;
+  firstPageButton.disabled = view.page === 1;
+  previousPageButton.disabled = view.page === 1;
+  nextPageButton.disabled = view.page === view.lastPage;
+  lastPageButton.disabled = view.page === view.lastPage;
+  pageSizeSelect.value = String(view.pageSize);
+}
+
+/**
+ * Shows another page. When the button that was used turns off (Next on the
+ * last page, say), the focus moves to the button that goes back the other way,
+ * so a keyboard user does not lose their place.
+ */
+async function goToPage(page, button) {
+  const hadFocus = document.activeElement === button;
+  view.page = page;
+  await loadAssets();
+  if (hadFocus && button.disabled) {
+    const back =
+      button === nextPageButton || button === lastPageButton
+        ? previousPageButton
+        : nextPageButton;
+    back.focus();
   }
 }
+
+/**
+ * Marks the header the table is sorted by with aria-sort (the arrow comes from
+ * CSS), and says in each header's tooltip what a click does.
+ */
+function showSort() {
+  for (const th of sortHeaders) {
+    const name = th.textContent.trim().toLowerCase();
+    const button = th.querySelector('button');
+    if (th.dataset.sort !== view.sort) {
+      th.removeAttribute('aria-sort');
+      button.title = `Sort by ${name}, A to Z`;
+    } else if (view.order === 'asc') {
+      th.setAttribute('aria-sort', 'ascending');
+      button.title = `Sort by ${name}, Z to A`;
+    } else {
+      th.setAttribute('aria-sort', 'descending');
+      button.title = 'Sort by ID again';
+    }
+  }
+}
+
+// A click sorts by the column, A to Z; the next, Z to A; the next, by ID again.
+for (const th of sortHeaders) {
+  th.querySelector('button').addEventListener('click', () => {
+    if (view.sort !== th.dataset.sort) {
+      view.sort = th.dataset.sort;
+      view.order = 'asc';
+    } else if (view.order === 'asc') {
+      view.order = 'desc';
+    } else {
+      view.sort = null;
+      view.order = 'asc';
+    }
+    view.page = 1; // the rows on every page have changed
+    showSort();
+    loadAssets();
+  });
+}
+
+firstPageButton.addEventListener('click', () => goToPage(1, firstPageButton));
+previousPageButton.addEventListener('click', () =>
+  goToPage(view.page - 1, previousPageButton),
+);
+nextPageButton.addEventListener('click', () =>
+  goToPage(view.page + 1, nextPageButton),
+);
+lastPageButton.addEventListener('click', () =>
+  goToPage(view.lastPage, lastPageButton),
+);
+
+// Keeps the first row in view: from rows 21–30 at 10 a page, 20 a page shows
+// rows 21–40 (page 2), not rows 1–20.
+pageSizeSelect.addEventListener('change', () => {
+  const firstRow = (view.page - 1) * view.pageSize;
+  view.pageSize = Number(pageSizeSelect.value);
+  view.page = Math.floor(firstRow / view.pageSize) + 1;
+  loadAssets();
+});
 
 // ---------------------------------------------------------------- validation
 
@@ -426,6 +567,10 @@ form.addEventListener('submit', saveAsset);
 // The Esc key closes the <dialog> natively, without saving.
 
 async function init() {
+  // Brand completes and suggests from BRANDS (brands.js): a constant, so with
+  // no request to the API.
+  attachAutocomplete(form.elements.brand, brandSuggestions, BRANDS);
+  showSort();
   try {
     await loadCategories();
   } catch (error) {

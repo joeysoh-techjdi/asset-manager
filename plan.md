@@ -124,12 +124,14 @@ Example location: `{ "locationId": 1, "description": "HQ Floor 2" }`
 | Method | Path | Body | Success | Errors |
 |---|---|---|---|---|
 | POST | `/api/assets` | `CreateAssetDto` | 201 + created asset, with its category and `holderName` | 400 invalid input, or a category or holder that is unknown ("Category 9 does not exist", "Employee 9 does not exist") or deleted ("Category Keyboard has been deleted"), 409 duplicate serial number |
-| GET | `/api/assets` | — | 200 + list of assets | — |
+| GET | `/api/assets?sort=&order=&page=&pageSize=` | — (all four optional; see below) | 200 + list of assets, one page of them when `pageSize` is sent; the `X-Total-Count` header holds the number of assets in every page | 400 `sort` not `brand` or `category`, `order` not `asc` or `desc`, `pageSize` not a whole number from 1 to 100, `page` not a whole number from 1, `page` without `pageSize`, or any other query parameter |
 | GET | `/api/assets/:assetId` | — | 200 + asset | 400 ID is not a number, 404 not found |
 | PATCH | `/api/assets/:assetId` | `UpdateAssetDto` (all asset fields optional, but `holderType` and `holderId` together; `version` required) | 200 + updated asset, `version` + 1 | 400 (including an unknown or deleted category or holder, `holderType` without `holderId` or the other way round, or a missing `version`), 404 (including deleted), 409 duplicate serial number, 409 stale `version` (body has `currentVersion`) |
 | DELETE | `/api/assets/:assetId?version=N` | — (`version` required in the query string) | 204 no content (soft delete) | 400 missing or invalid `version`, 404 (including already deleted), 409 stale `version`: not deleted (body has `currentVersion`) |
 
 Deleted assets are hidden from every asset route. There is no route to list or restore them.
+
+**Sorting and pages:** `GET /api/assets` sorts by `assetId` unless `sort` says otherwise: `brand`, or `category` (the category's name). `order` is `asc` (the default) or `desc`. Both sorts ignore case ("acme" comes before "Dell"), and assets with the same brand or category stay in ID order, so pages never overlap. Without `sort`, `order=desc` lists the newest first. `pageSize` (1 to 100) returns one page, and `page` (from 1, the default) says which; a page past the end is an empty list. Without `pageSize`, every asset comes back, as before. The response is still a plain array, so clients that ignore paging keep working; `X-Total-Count` gives the total, which the UI needs for "Page 2 of 3". These are offset pages (`LIMIT`/`OFFSET`), not cursors, so the UI can jump to any page, including the last; a row added or deleted between two requests shifts the rows on later pages by one.
 
 **Version check (optimistic locking):** a PATCH (in the body) and a DELETE (in the query string, `?version=N`) must send the `version` the client last read. If the asset is now at another version, the request is rejected with 409, and nothing changes. The body has the usual `statusCode` and `error`, plus `currentVersion`. The `message` says the asset has been updated by someone else, for example: "Asset 1 has been updated by someone else: you sent version 1, but it is now at version 2. It was not deleted. Reload it and check it before deleting it." A duplicate-serial 409 has no `currentVersion`. For PATCH, the service checks the version after loading the asset (it has other checks to make before the write), and the UPDATE also has `WHERE version = :version AND deletedAt IS NULL`. That catches a change or a delete made between the check and the write. A DELETE is a single guarded UPDATE.
 
@@ -153,17 +155,18 @@ Example asset response:
 
 ## Web UI
 
-The UI is two pages, the assets at http://localhost:3000 and the admin page at http://localhost:3000/admin.html, built from plain HTML, CSS and JavaScript in `public/` and served by NestJS. `common.js` holds what both pages use: the `api()` helper and small DOM helpers.
+The UI is two pages, the assets at http://localhost:3000 and the admin page at http://localhost:3000/admin.html, built from plain HTML, CSS and JavaScript in `public/` and served by NestJS. `common.js` holds what both pages use: the `api()` helper and small DOM helpers. `brands.js` holds the brands the asset form suggests, and `autocomplete.js` makes Brand complete and suggest them.
 
 Main page:
 ```
 Asset Management                                                                [Admin] [+ Add new]
 ┌────┬───────────────┬──────────┬───────┬───────────────────────┬───────────────┬───────────────┐
-│ ID │ Serial number │ Category │ Brand │ Held by               │ Description   │ Actions       │
+│ ID │ Serial number │Category ▴│Brand ▴│ Held by               │ Description   │ Actions       │
 ├────┼───────────────┼──────────┼───────┼───────────────────────┼───────────────┼───────────────┤
 │ 1  │ SN-001        │ Laptop   │ Dell  │ HQ Floor 2            │ Latitude 7440 │ Edit  Delete  │
 │ 2  │ SN-002        │ Phone    │ Apple │ Daniel Tan (on loan)  │ iPhone 15     │ Edit  Delete  │
 └────┴───────────────┴──────────┴───────┴───────────────────────┴───────────────┴───────────────┘
+Rows per page [10 ▾]                1–10 of 25               [First] [Previous] Page 1 of 3 [Next] [Last]
 ```
 
 Add / edit dialog (a native HTML `<dialog>`):
@@ -181,8 +184,11 @@ Add / edit dialog (a native HTML `<dialog>`):
 ```
 
 How it works:
-- **Page load:** fetch `GET /api/assets` and `GET /api/categories`, then draw the table. When there are no assets, show one row: "No assets yet. Click Add new to add one."
+- **Page load:** fetch the first page of assets (`GET /api/assets?page=1&pageSize=10`), then draw the table. When there are no assets, show one row: "No assets yet. Click Add new to add one."
+- **Sorting:** the Category and Brand headers are buttons. A click sorts by that column A to Z, a second click Z to A, and a third goes back to ID order; sorting by one column clears the other. The sorted header has `aria-sort` (`ascending` or `descending`) and an arrow (up for A to Z, down for Z to A); a column that is not sorted shows a faint arrow. Each button's tooltip says what the next click does ("Sort by brand, Z to A"). The API sorts, so the order covers every page, not only the one shown, and sorting goes back to page 1.
+- **Pages:** a bar under the table shows "Rows per page" (10 or 20, 10 to start), which rows are shown ("11–20 of 25"), "Page 2 of 3", and First, Previous, Next and Last. The buttons that lead nowhere are disabled, and when one of them had the focus, it moves to the button beside it. Changing the page size keeps the first row shown on the page (row 21 is on page 3 at 10 rows, and on page 2 at 20). After an add, an edit or a delete, the table reloads the same page with the same sort; if that page is now past the end (its last asset was deleted), it shows the last page. The bar is hidden while there are no assets. When pages arrive out of order (Next clicked twice quickly), only the last one asked for is drawn.
 - **Add new:** opens the dialog with an empty form. The category drop-down starts on "Select a category…" and lists every category that is not deleted, by name (the option's value is the `categoryId`). It is refreshed each time the dialog opens, so changes made on the admin page show up. Save sends `POST /api/assets`, with `categoryId` as a number.
+- **Brand suggestions:** Brand completes and suggests from a fixed list of brands (Dell, Lenovo, HP and about a hundred more), as an ARIA combobox (`aria-autocomplete="both"`). As a letter is typed at the end, the first brand that starts with the text fills in the rest of it, highlighted (selected), so the next letter replaces it: typing "len" shows "len" followed by a highlighted "ovo". What was typed stays as typed, at the start; Backspace removes the added letters. A list under the field shows the brands that contain the text: those that start with it first, then those with it further in ("ell": Dell, Fellowes, Honeywell). Down and Up move through it, putting each brand in the field, and Enter takes it without saving; a click takes one too. Esc closes the list and removes the highlighted letters; a second Esc closes the dialog. Tab or leaving the field keeps what it holds, and Enter saves as usual. A brand in other capitals ("lenovo") takes its own spelling ("Lenovo") when the field is left or Enter is pressed. Any other brand can still be typed. The list is the constant `BRANDS` in `public/brands.js`, not a table: it rarely changes, and as a static file the browser caches, it needs no API call or query. To add a brand, edit that file.
 - **Held by:** one drop-down with two groups: "Locations" (by description) and "Employees (on loan)" (by name). An option's value is `location:<id>` or `employee:<id>`, and Save sends it as `holderType` and `holderId`. Two employees with the same name show their IDs: "Daniel Tan (ID 3)". A group with nothing in it is left out, and when there are no locations or employees at all, the drop-down says "None yet: add a location on the Admin page". Like the categories, it is refreshed each time the dialog opens. The table shows the location's description, or the employee's name followed by "(on loan)".
 - **Edit** (on each row): opens the same dialog, filled in, with the title "Edit asset", and remembers the asset's `version`. Save sends `PATCH /api/assets/:assetId` with every field (the holder as `holderType` and `holderId`) and that `version`.
 - **Save is disabled when editing until something changes.** It starts disabled, with the tooltip "Nothing to save: no field has changed". It turns on as soon as a field differs from the asset as loaded, and off again if the change is undone. Values are compared as they would be sent: trimmed, and an empty description counts as `null`, so a trailing space is not a change. Pressing Enter in an unchanged form sends nothing either. When adding, Save is always enabled, and validation runs on click. Save is also disabled while a request is in flight.
@@ -224,7 +230,9 @@ e:\proj\asset
 │  ├─ app.js                        # table drawing, add/edit/delete of assets
 │  ├─ admin.html                    # tabs, table, <dialog> with one field
 │  ├─ admin.js                      # categories, employees and locations
-│  ├─ common.js                     # api() and DOM helpers, loaded by both pages
+│  ├─ common.js                     # api(), apiResponse() and DOM helpers, loaded by both pages
+│  ├─ brands.js                     # BRANDS: the brands the asset form suggests
+│  ├─ autocomplete.js               # Brand: completes the brand, lists matches
 │  └─ styles.css
 ├─ src/
 │  ├─ main.ts                       # bootstrap: configureApp + Swagger + listen
@@ -250,10 +258,12 @@ e:\proj\asset
 │     ├─ entities/asset.entity.ts
 │     └─ dto/
 │        ├─ create-asset.dto.ts
-│        └─ update-asset.dto.ts     # PartialType(CreateAssetDto)
+│        ├─ update-asset.dto.ts     # PartialType(CreateAssetDto)
+│        └─ list-assets-query.dto.ts # sort, order, page, pageSize for GET /api/assets
 ├─ test/
 │  ├─ categories.e2e-spec.ts        # end-to-end tests against in-memory SQLite
 │  ├─ assets.e2e-spec.ts
+│  ├─ asset-list.e2e-spec.ts        # sorting and pages of GET /api/assets
 │  ├─ employees.e2e-spec.ts
 │  ├─ locations.e2e-spec.ts
 │  └─ ui/                           # Playwright tests of both pages (npm run test:ui)
@@ -304,6 +314,7 @@ Implement the tables in "Data model" with TypeORM decorators. Keep `categoryId` 
   - `description` uses `@IsOptional() @IsString() @MaxLength(500)`.
   - `assetId` and `category` are deliberately left out.
 - `UpdateAssetDto` is `PartialType(CreateAssetDto)`.
+- `ListAssetsQueryDto`, the query of `GET /api/assets`: `sort` uses `@IsEnum(AssetSort)` (`brand`, `category`), `order` uses `@IsEnum(SortOrder)` (`asc`, `desc`), and `pageSize` and `page` use `@Type(() => Number) @IsInt() @Min(1)`, `pageSize` with `@Max(100)`. All four are `@IsOptional()`.
 - Import `PartialType` from `@nestjs/swagger` so Swagger shows the right fields.
 
 ### 5a. Categories service — `src/categories/categories.service.ts`
@@ -320,7 +331,8 @@ Inject `Repository<Asset>`, `Repository<Category>`, `Repository<Employee>` and `
 - Helper `getCategoryOrFail(categoryId)`: look the category up with `withDeleted: true`. If it does not exist, throw `BadRequestException(\`Category ${categoryId} does not exist\`)`; if it is deleted, `BadRequestException(\`Category ${name} has been deleted\`)`, since the client may still be showing it. This is a 400 because the bad value is in the request body, not the URL.
 - Helper `checkHolder(holderType, holderId)`: the same for the employee or location, as "The holder" above describes.
 - `create(dto)`: if `repo.existsBy({ serialNumber })` is true, throw `ConflictException(\`Serial number ${serialNumber} already exists\`)`. Call `getCategoryOrFail` and `checkHolder`. Save, then return `findOne(saved.assetId)` so the response includes the category and `holderName`.
-- `findAll()`: `repo.find({ order: { assetId: 'ASC' } })`. The category is loaded automatically because the relation is eager.
+- `findAll()`: `repo.find({ order: { assetId: 'ASC' } })`. The category is loaded automatically because the relation is eager. The seed uses it.
+- `findPage(query)`, for `GET /api/assets`: a query builder with `leftJoinAndSelect('asset.category', 'category')`. It orders by `asset.brand COLLATE NOCASE` or `category.name COLLATE NOCASE` in the order asked, then by `asset.assetId` to break ties; with no `sort`, by `asset.assetId` in the order asked. With `pageSize`, `offset((page - 1) * pageSize)` and `limit(pageSize)`. `getManyAndCount()` returns the page and the total in one call; the controller puts the total in `X-Total-Count`. `page` without `pageSize` is a 400. Deleted assets and deleted categories are left out, as with `find()`.
 - `findOne(assetId)`: `repo.findOneBy({ assetId })`. If nothing is found, throw `NotFoundException(\`Asset ${assetId} not found\`)`.
 - `update(assetId, dto)`:
   - If only one of `holderType` and `holderId` was sent, throw 400 "Send holderType and holderId together, or neither".
@@ -340,6 +352,7 @@ The same shape as the categories service, without defaults: `create`, `findAll`,
 - `@Controller('categories')`, `'assets'`, `'employees'` and `'locations'`. The `/api` prefix is added globally. Each controller has `@Post`, `@Get`, `@Get(':id')`, `@Patch(':id')` and `@Delete(':id')`.
 - The ID parameters (`:categoryId`, `:assetId`, `:employeeId`, `:locationId`) use `ParseIntPipe`, so a non-numeric ID returns 400.
 - Add `@HttpCode(204)` to the delete routes.
+- `GET /api/assets` takes `@Query() query: ListAssetsQueryDto` and `@Res({ passthrough: true })`, to set `X-Total-Count`; it still returns the array, so Nest sends it as usual.
 - Add Swagger decorators: `@ApiTags(...)` with the controller's name, plus `@ApiCreatedResponse`, `@ApiOkResponse`, `@ApiBadRequestResponse`, `@ApiNotFoundResponse` and `@ApiConflictResponse` where relevant.
 
 ### 7. App setup — `src/app.setup.ts` and `src/main.ts`
@@ -360,9 +373,13 @@ The same shape as the categories service, without defaults: `create`, `findAll`,
   - A `<dialog>` that holds a `<form method="dialog">` with the five fields, an error area and Cancel / Save buttons.
 - `common.js`, loaded first by both pages:
   - `api(method, path, body)` wraps `fetch('/api' + path)` with JSON headers. If `!res.ok`, it reads the error JSON and throws its `message`. When `message` is an array, the messages are joined with line breaks.
+  - `apiResponse(method, path, body)` does the same and returns `{ data, headers }`, for a response whose headers matter (`X-Total-Count`).
   - `showMessage`, `hideMessage`, `cell`, `messageRow` and `actionButton`.
+- `brands.js` and `autocomplete.js`, loaded before `app.js`: `BRANDS`, the brands Brand suggests, in alphabetical order; and `attachAutocomplete(input, listbox, words)`, which makes a field complete and suggest from a list of words (see "Brand suggestions").
 - `app.js`:
-  - `loadCategories()` fills the `<select>`. `loadAssets()` redraws the table body.
+  - `loadCategories()` fills the `<select>`. `init()` calls `attachAutocomplete()` for Brand, with `BRANDS`.
+  - `view` holds the sort (`sort`, `order`), the page (`page`, `pageSize`) and `lastPage`. `loadAssets()` asks the API for that page, redraws the table body and the page bar, and moves to the last page when the page asked for is past it. Each call takes a number, and a response that is not from the latest call is dropped.
+  - The sort buttons and the page bar change `view` and call `loadAssets()`; `showSort()` sets `aria-sort` and the tooltips.
   - `openDialog(asset?)`: with no asset it is in add mode. With an asset it fills the form and remembers `assetId` for edit mode.
   - On submit: call `preventDefault()`, send POST or PATCH, close the dialog and reload on success, or show the error and keep the dialog open.
   - Delete buttons: `confirm()`, then DELETE, then reload.
@@ -400,6 +417,8 @@ The same shape as the categories service, without defaults: `create`, `findAll`,
     - An unknown or deleted holder, a bad `holderType`, the old `location` field, and `holderType` without `holderId` give 400.
     - An unknown or non-numeric `categoryId` gives 400; a missing required field gives 400; an unknown field gives 400; a duplicate serial number gives 409.
     - `GET /` returns the HTML page.
+  - `test/asset-list.e2e-spec.ts`: the list in ID order with `X-Total-Count`, and newest first; brand and category sorts both ways, ignoring case, with ties in ID order; pages of 3 (the last one short, the one after it empty but with the total); a sort across pages; and a 400 for each bad parameter.
+- **UI tests** (`test/ui/`, Playwright in Edge and Firefox). `sort-page.ui.ts` covers the sort cycle and `aria-sort`, case-insensitive brand sorting, the pages and their buttons, 20 rows per page keeping the first row, the page and sort kept after an edit, the last page emptying, a stale page dropped, and the focus kept on the bar. The tests that stop or fail the list request match it with `**/api/assets?*`.
 
 ## Verification
 1. `npm run build` compiles with no errors.
@@ -418,6 +437,7 @@ The same shape as the categories service, without defaults: `create`, `findAll`,
    - Click **Admin**. The Categories tab lists the five defaults with IDs 1 to 5. Add "Tablet"; it appears in the asset form's drop-down. Delete "Laptop" while an asset uses it: a banner says how many assets use it. Delete the asset, then the category: it goes.
    - On the Employees and Locations tabs, add, rename and delete a few rows. Two employees can share a name; two locations cannot share a description. Deleting an employee who has an asset on loan, or a location with assets, is refused with a banner.
    - `npm run seed` fills a new database with 16 locations, 30 employees and 100 assets, about a third of them on loan.
+   - With the seeded assets, the table shows 10 rows and "Page 1 of 10". Click **Next** and **Last**; choose 20 rows per page. Click **Brand** twice (A to Z, then Z to A) and once more (ID order again); do the same with **Category**.
 4. Open http://localhost:3000/docs and try each endpoint in Swagger UI.
 5. API smoke test (PowerShell, using `curl.exe`):
    ```powershell
@@ -438,7 +458,8 @@ The same shape as the categories service, without defaults: `create`, `findAll`,
 
 ## Out of scope
 - Authentication.
-- Pagination, search and filtering (for example, listing assets by category).
+- Search and filtering (for example, listing assets by category). Sorting by the other columns.
+- Keeping the page and the sort in the URL, so a reload or a bookmark returns to them.
 - A history of loans (who had an asset, and when): only the current holder is kept.
 - Converting databases made by earlier versions of the app (before category IDs and holders): start from a new database.
 - Listing, restoring or permanently removing deleted rows of any table (soft delete keeps them, but there is no route for them yet).

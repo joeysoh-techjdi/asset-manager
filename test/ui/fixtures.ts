@@ -414,6 +414,9 @@ export class AssetsPage {
   readonly category: Locator;
   readonly categoryOptions: Locator;
   readonly brand: Locator;
+  /** The list of brands Brand suggests, and the brands in it. */
+  readonly brandList: Locator;
+  readonly brandOptions: Locator;
   /** "Held by": the location or employee. */
   readonly holder: Locator;
   readonly holderOptions: Locator;
@@ -423,8 +426,27 @@ export class AssetsPage {
   readonly formError: Locator;
   readonly pageError: Locator;
   readonly tableRows: Locator;
+  /** The bar under the table, and its parts. */
+  readonly pagination: Locator;
+  readonly pageSize: Locator;
+  readonly pageStatus: Locator;
+  readonly pageNumber: Locator;
+  readonly firstPage: Locator;
+  readonly previousPage: Locator;
+  readonly nextPage: Locator;
+  readonly lastPage: Locator;
 
   constructor(readonly page: Page) {
+    this.pagination = page.getByRole('navigation', { name: 'Pages' });
+    this.pageSize = page.getByLabel('Rows per page');
+    this.pageStatus = page.locator('#page-status');
+    this.pageNumber = page.locator('#page-number');
+    const pageButton = (name: string) =>
+      this.pagination.getByRole('button', { name, exact: true });
+    this.firstPage = pageButton('First');
+    this.previousPage = pageButton('Previous');
+    this.nextPage = pageButton('Next');
+    this.lastPage = pageButton('Last');
     this.addButton = page.getByRole('button', { name: 'Add new' });
     this.dialog = page.getByRole('dialog');
     this.dialogTitle = page.locator('#dialog-title');
@@ -432,6 +454,8 @@ export class AssetsPage {
     this.category = page.getByLabel('Category');
     this.categoryOptions = this.category.locator('option');
     this.brand = page.getByLabel('Brand');
+    this.brandList = page.getByRole('listbox', { name: 'Suggestions' });
+    this.brandOptions = this.brandList.getByRole('option');
     this.holder = page.getByLabel('Held by');
     this.holderOptions = this.holder.locator('option');
     this.description = page.getByLabel('Description');
@@ -463,6 +487,15 @@ export class AssetsPage {
       name: `Edit asset ${serialNumber}`,
       exact: true,
     });
+  }
+
+  /** A column header the table can be sorted by, and its button. */
+  sortHeader(column: 'Category' | 'Brand'): Locator {
+    return this.page.getByRole('columnheader', { name: column, exact: true });
+  }
+
+  sortButton(column: 'Category' | 'Brand'): Locator {
+    return this.sortHeader(column).getByRole('button');
   }
 
   deleteButton(serialNumber: string): Locator {
@@ -527,6 +560,19 @@ export class AssetsPage {
     }, value);
   }
 
+  /**
+   * Brand's value, and the letters of it that are selected: after typing,
+   * those the field added to complete the brand.
+   */
+  brandText(): Promise<{ value: string; added: string }> {
+    return this.brand.evaluate((element) => {
+      const input = element as HTMLInputElement;
+      const start = input.selectionStart ?? 0;
+      const end = input.selectionEnd ?? 0;
+      return { value: input.value, added: input.value.slice(start, end) };
+    });
+  }
+
   /** The text of each table row's cells, Actions left out. */
   rows(): Promise<(string | null)[][]> {
     return this.tableRows.evaluateAll((trs) =>
@@ -541,6 +587,13 @@ export class AssetsPage {
   /** Waits until the table shows exactly these rows. */
   async expectRows(expected: string[][]): Promise<void> {
     await expect.poll(() => this.rows()).toEqual(expected);
+  }
+
+  /** Waits until the table shows the assets with these serial numbers, in this order. */
+  async expectSerials(expected: string[]): Promise<void> {
+    await expect
+      .poll(async () => (await this.rows()).map((row) => row[1]))
+      .toEqual(expected);
   }
 
   /** The message under each field, or null where none is shown. */

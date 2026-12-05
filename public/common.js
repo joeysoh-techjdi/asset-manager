@@ -5,11 +5,20 @@
 // innerHTML), so text typed into a field cannot inject HTML into the page.
 
 /**
- * Calls the REST API. On an error status, throws an Error whose message is the
- * API's message (validation errors, an array, are joined one per line), with
- * the HTTP status and the parsed body attached as `status` and `body`.
+ * Calls the REST API, and resolves to the parsed JSON body (null for a 204).
+ * On an error status, throws an Error whose message is the API's message
+ * (validation errors, an array, are joined one per line), with the HTTP status
+ * and the parsed body attached as `status` and `body`.
  */
 async function api(method, path, body) {
+  return (await apiResponse(method, path, body)).data;
+}
+
+/**
+ * As api(), but resolves to { data, headers }: for the asset list, which
+ * sends how many assets there are in a header.
+ */
+async function apiResponse(method, path, body) {
   const options = { method, headers: { Accept: 'application/json' } };
   if (body !== undefined) {
     options.headers['Content-Type'] = 'application/json';
@@ -32,7 +41,8 @@ async function api(method, path, body) {
     error.body = data;
     throw error;
   }
-  return res.status === 204 ? null : res.json();
+  const data = res.status === 204 ? null : await res.json();
+  return { data, headers: res.headers };
 }
 
 function showMessage(element, message) {

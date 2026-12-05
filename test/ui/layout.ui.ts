@@ -2,7 +2,7 @@
 
 import { LAPTOP, expect, test } from './fixtures.js';
 
-test('scrolls a long table inside its box, with the header row kept in view', async ({
+test('scrolls a long table inside its box, with the header row and the page bar kept in view', async ({
   api,
   page,
   ui,
@@ -14,7 +14,9 @@ test('scrolls a long table inside its box, with the header row kept in view', as
     });
   }
   await ui.goto();
-  await expect(ui.tableRows).toHaveCount(30);
+  // 20 rows are more than the screen holds.
+  await ui.pageSize.selectOption('20');
+  await expect(ui.tableRows).toHaveCount(20);
 
   // The page itself does not scroll; the table does.
   const wrap = page.locator('.table-wrap');
@@ -30,8 +32,9 @@ test('scrolls a long table inside its box, with the header row kept in view', as
   await wrap.evaluate((el) => {
     el.scrollTop = el.scrollHeight;
   });
-  await expect(ui.editButton('SN-030')).toBeInViewport();
+  await expect(ui.editButton('SN-020')).toBeInViewport();
   await expect(ui.editButton('SN-001')).not.toBeInViewport();
+  await expect(ui.pagination).toBeInViewport();
   // The header row stays at the top of the box.
   const header = page.getByRole('columnheader', { name: 'Serial number' });
   await expect

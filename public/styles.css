@@ -269,10 +269,107 @@ tbody tr:last-child td {
   margin-left: 0.4rem;
 }
 
+/* A header that sorts the table (Category, Brand): it looks like the others. */
+.sort-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  padding: 0;
+  border: none;
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.sort-button:hover {
+  text-decoration: underline;
+}
+
+.sort-button:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+  border-radius: 2px;
+}
+
+/* The arrow, drawn with borders so it is not part of the header's text: up
+   for A to Z, down for Z to A, and faint while the column is not sorted. */
+.sort-button::after {
+  content: '';
+  border-left: 0.3rem solid transparent;
+  border-right: 0.3rem solid transparent;
+  border-bottom: 0.4rem solid currentColor;
+  opacity: 0.3;
+}
+
+.sort-button:hover::after {
+  opacity: 0.6;
+}
+
+th[aria-sort] .sort-button::after {
+  opacity: 1;
+}
+
+th[aria-sort='descending'] .sort-button::after {
+  border-bottom: none;
+  border-top: 0.4rem solid currentColor;
+}
+
 td.message-row {
   padding: 2rem 1rem;
   text-align: center;
   color: var(--muted);
+}
+
+/* ------------------------------------------------------------ pagination */
+
+.pagination {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.6rem 1.25rem;
+  margin-top: 0.75rem;
+}
+
+/* display: flex would otherwise win over the hidden attribute. */
+.pagination[hidden] {
+  display: none;
+}
+
+.page-size {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.page-size select {
+  font: inherit;
+  padding: 0.2rem 0.4rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+  color: var(--text);
+}
+
+.page-status {
+  margin: 0;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.page-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem;
+}
+
+.page-number {
+  padding: 0 0.4rem;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
 }
 
 /* ------------------------------------------------------------ errors */
@@ -357,6 +454,52 @@ dialog h2 {
 
 .required {
   color: var(--danger);
+}
+
+/* A field's list of suggestions (autocomplete.js) opens under it, over the
+   fields below. */
+.autocomplete {
+  position: relative;
+}
+
+.autocomplete [role='listbox'] {
+  position: absolute;
+  top: calc(100% + 2px);
+  left: 0;
+  right: 0;
+  z-index: 2;
+  /* About five suggestions: it stays inside the dialog. */
+  max-height: 10rem;
+  overflow-y: auto;
+  margin: 0;
+  padding: 0.25rem 0;
+  list-style: none;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: 0 8px 24px rgb(0 0 0 / 0.18);
+}
+
+.autocomplete [role='option'] {
+  padding: 0.3rem 0.55rem;
+  cursor: pointer;
+}
+
+.autocomplete [role='option']:hover {
+  background: var(--surface-alt);
+}
+
+.autocomplete [role='option'][aria-selected='true'] {
+  background: var(--primary);
+  color: var(--primary-text);
+}
+
+@media (forced-colors: active) {
+  .autocomplete [role='option'][aria-selected='true'] {
+    forced-color-adjust: none;
+    background: Highlight;
+    color: HighlightText;
+  }
 }
 
 .form-error {

@@ -6,6 +6,8 @@
     <title>Asset Management</title>
     <link rel="stylesheet" href="styles.css" />
     <script src="common.js" defer></script>
+    <script src="brands.js" defer></script>
+    <script src="autocomplete.js" defer></script>
     <script src="app.js" defer></script>
   </head>
   <body>
@@ -28,8 +30,14 @@
             <tr>
               <th scope="col" class="col-id">ID</th>
               <th scope="col">Serial number</th>
-              <th scope="col">Category</th>
-              <th scope="col">Brand</th>
+              <!-- These sort the table when clicked: A to Z, then Z to A,
+                   then back to ID order. aria-sort says how it is sorted. -->
+              <th scope="col" data-sort="category">
+                <button type="button" class="sort-button">Category</button>
+              </th>
+              <th scope="col" data-sort="brand">
+                <button type="button" class="sort-button">Brand</button>
+              </th>
               <th scope="col">Held by</th>
               <th scope="col">Description</th>
               <th scope="col" class="col-actions">Actions</th>
@@ -42,6 +50,33 @@
           </tbody>
         </table>
       </div>
+
+      <!-- Shown once there are assets. The API sends one page at a time. -->
+      <nav id="pagination" class="pagination" aria-label="Pages" hidden>
+        <label class="page-size">
+          Rows per page
+          <select id="page-size">
+            <option value="10">10</option>
+            <option value="20">20</option>
+          </select>
+        </label>
+        <p id="page-status" class="page-status" aria-live="polite"></p>
+        <div class="page-buttons">
+          <button type="button" id="first-page" class="btn btn-small">
+            First
+          </button>
+          <button type="button" id="previous-page" class="btn btn-small">
+            Previous
+          </button>
+          <span id="page-number" class="page-number"></span>
+          <button type="button" id="next-page" class="btn btn-small">
+            Next
+          </button>
+          <button type="button" id="last-page" class="btn btn-small">
+            Last
+          </button>
+        </div>
+      </nav>
     </main>
 
     <dialog id="asset-dialog" aria-labelledby="dialog-title">
@@ -84,14 +119,31 @@
           <label for="brand">
             Brand <span class="required" aria-hidden="true">*</span>
           </label>
+          <!-- Completes what is typed from the brands in brands.js, and lists
+               the brands that match (autocomplete.js). Any other brand can
+               still be typed. autocomplete="off": the browser's own list of
+               earlier entries would cover this one. -->
           <div class="control">
-            <input
-              id="brand"
-              name="brand"
-              required
-              maxlength="100"
-              aria-describedby="brand-error"
-            />
+            <div class="autocomplete">
+              <input
+                id="brand"
+                name="brand"
+                required
+                maxlength="100"
+                role="combobox"
+                aria-autocomplete="both"
+                aria-expanded="false"
+                aria-controls="brand-suggestions"
+                autocomplete="off"
+                aria-describedby="brand-error"
+              />
+              <ul
+                id="brand-suggestions"
+                role="listbox"
+                aria-label="Suggestions"
+                hidden
+              ></ul>
+            </div>
             <p id="brand-error" class="error field-error" hidden></p>
           </div>
 

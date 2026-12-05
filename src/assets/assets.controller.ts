@@ -10,6 +10,7 @@ import {
   Patch,
   Post,
   Query,
+  Res,
 } from '@nestjs/common';
 import {
   ApiBadRequestResponse,
@@ -20,9 +21,11 @@ import {
   ApiOkResponse,
   ApiTags,
 } from '@nestjs/swagger';
+import type { Response } from 'express';
 import { AssetsService } from './assets.service.js';
 import { CreateAssetDto } from './dto/create-asset.dto.js';
 import { DeleteAssetQueryDto } from './dto/delete-asset-query.dto.js';
+import { ListAssetsQueryDto } from './dto/list-assets-query.dto.js';
 import { UpdateAssetDto } from './dto/update-asset.dto.js';
 import { Asset } from './entities/asset.entity.js';
 
@@ -43,9 +46,28 @@ export class AssetsController {
   }
 
   @Get()
-  @ApiOkResponse({ type: [Asset], description: 'All assets, by ID' })
-  findAll(): Promise<Asset[]> {
-    return this.assetsService.findAll();
+  @ApiOkResponse({
+    type: [Asset],
+    description:
+      'The assets: by asset ID unless `sort` says otherwise, and only one page of them when `pageSize` is given',
+    headers: {
+      'X-Total-Count': {
+        description: 'How many assets there are in all, on every page',
+        schema: { type: 'integer', example: 47 },
+      },
+    },
+  })
+  @ApiBadRequestResponse({
+    description:
+      'An unknown `sort` or `order`, a `pageSize` or `page` that is not a whole number in range, `page` without `pageSize`, or another parameter',
+  })
+  async findAll(
+    @Query() query: ListAssetsQueryDto,
+    @Res({ passthrough: true }) res: Response,
+  ): Promise<Asset[]> {
+    const { assets, total } = await this.assetsService.findPage(query);
+    res.setHeader('X-Total-Count', String(total));
+    return assets;
   }
 
   @Get(':assetId')

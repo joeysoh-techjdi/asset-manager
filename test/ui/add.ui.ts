@@ -223,6 +223,205 @@ test.describe('opening', () => {
   });
 });
 
+test.describe('brand suggestions', () => {
+  test('lists every brand in brands.js, in order, each once', async ({
+    page,
+    ui,
+  }) => {
+    await ui.goto();
+    await ui.openAdd();
+    // Down in the empty field opens the list with every brand.
+    await ui.brand.focus();
+    await page.keyboard.press('ArrowDown');
+    await expect(ui.brandList).toBeVisible();
+    const brands = await ui.brandOptions.allTextContents();
+
+    // Among them, every brand `npm run seed` uses.
+    expect(brands).toEqual(
+      expect.arrayContaining([
+        'Apple',
+        'BenQ',
+        'Brother',
+        'Canon',
+        'Dell',
+        'Epson',
+        'Google',
+        'HP',
+        'Lenovo',
+        'LG',
+        'Samsung',
+      ]),
+    );
+    const byName = (a: string, b: string) =>
+      a.localeCompare(b, 'en', { sensitivity: 'base' });
+    expect(brands, 'alphabetical, ignoring case').toEqual(
+      [...brands].sort(byName),
+    );
+    const lowerCase = brands.map((brand) => brand.toLowerCase());
+    expect(new Set(lowerCase).size, 'no brand twice').toBe(brands.length);
+  });
+
+  test('completes the brand as it is typed, with the added letters highlighted', async ({
+    ui,
+  }) => {
+    await ui.goto();
+    await ui.openAdd();
+
+    // The first brand that starts with what was typed fills in the rest. The
+    // list has the brands that start with it, then those with it further in.
+    await ui.brand.pressSequentially('net');
+    expect(await ui.brandText()).toEqual({ value: 'netApp', added: 'App' });
+    await expect(ui.brand).toHaveAttribute('aria-expanded', 'true');
+    await expect(ui.brandOptions).toHaveText([
+      'NetApp',
+      'Netgear',
+      'Fortinet',
+      'Palo Alto Networks',
+    ]);
+    await expect(ui.brandOptions.first()).toHaveAttribute(
+      'aria-selected',
+      'true',
+    );
+    await ui.shot('add-brand-completion');
+
+    // The next letter replaces the added ones.
+    await ui.brand.pressSequentially('g');
+    expect(await ui.brandText()).toEqual({ value: 'netgear', added: 'ear' });
+    await expect(ui.brandOptions).toHaveText(['Netgear']);
+
+    // Backspace removes them, and adds none back.
+    await ui.brand.press('Backspace');
+    expect(await ui.brandText()).toEqual({ value: 'netg', added: '' });
+    await expect(ui.brandOptions).toHaveText(['Netgear']);
+    await expect(ui.brandOptions.first()).toHaveAttribute(
+      'aria-selected',
+      'false',
+    );
+
+    // No brand starts with "ell": nothing is added, and the list has the
+    // brands that contain it.
+    await ui.brand.fill('');
+    await expect(ui.brandList).toBeHidden();
+    await ui.brand.pressSequentially('ell');
+    expect(await ui.brandText()).toEqual({ value: 'ell', added: '' });
+    await expect(ui.brandOptions).toHaveText(['Dell', 'Fellowes', 'Honeywell']);
+
+    // A brand typed in full: nothing is added, but the longer one is listed.
+    await ui.brand.fill('');
+    await ui.brand.pressSequentially('hp');
+    expect(await ui.brandText()).toEqual({ value: 'hp', added: '' });
+    await expect(ui.brandOptions).toHaveText(['HP', 'HPE']);
+  });
+
+  test('Tab keeps the completed brand, in its own spelling', async ({
+    page,
+    ui,
+    writes,
+  }) => {
+    await ui.goto();
+    await ui.openAdd();
+    await ui.fillForm({ ...LAPTOP, brand: undefined });
+    await ui.brand.pressSequentially('len');
+    expect(await ui.brandText()).toEqual({ value: 'lenovo', added: 'ovo' });
+
+    await page.keyboard.press('Tab');
+    await expect(ui.holder).toBeFocused();
+    await expect(ui.brand).toHaveValue('Lenovo');
+    await expect(ui.brandList).toBeHidden();
+    await ui.save.click();
+    await expect(ui.dialog).toBeHidden();
+    expect(writes.map((w) => w.body)).toEqual([{ ...LAPTOP, brand: 'Lenovo' }]);
+  });
+
+  test('Enter saves the completed brand, in its own spelling', async ({
+    page,
+    ui,
+    writes,
+  }) => {
+    await ui.goto();
+    await ui.openAdd();
+    await ui.fillForm({ ...LAPTOP, brand: undefined });
+    await ui.brand.pressSequentially('sams');
+    expect(await ui.brandText()).toEqual({ value: 'samsung', added: 'ung' });
+
+    await page.keyboard.press('Enter');
+    await expect(ui.dialog).toBeHidden();
+    expect(writes.map((w) => w.body)).toEqual([
+      { ...LAPTOP, brand: 'Samsung' },
+    ]);
+  });
+
+  test('Down, Up and Enter pick from the list, without saving', async ({
+    page,
+    ui,
+    writes,
+  }) => {
+    await ui.goto();
+    await ui.openAdd();
+    await ui.fillForm({ ...LAPTOP, brand: undefined });
+    await ui.brand.pressSequentially('net');
+
+    await page.keyboard.press('ArrowDown');
+    await expect(ui.brand).toHaveValue('NetApp');
+    await page.keyboard.press('ArrowDown');
+    await expect(ui.brand).toHaveValue('Netgear');
+    await page.keyboard.press('ArrowUp');
+    await page.keyboard.press('ArrowUp'); // up from the first: the last
+    await expect(ui.brand).toHaveValue('Palo Alto Networks');
+    const last = ui.brandOptions.last();
+    await expect(last).toHaveAttribute('aria-selected', 'true');
+    await expect(ui.brand).toHaveAttribute(
+      'aria-activedescendant',
+      (await last.getAttribute('id'))!,
+    );
+
+    await page.keyboard.press('Enter');
+    await expect(ui.brandList).toBeHidden();
+    await expect(ui.brand).toHaveAttribute('aria-expanded', 'false');
+    await expect(ui.brand).toHaveValue('Palo Alto Networks');
+    await expect(ui.dialog).toBeVisible();
+    await expectNoWrites(page, writes);
+  });
+
+  test('a click picks from the list', async ({ ui }) => {
+    await ui.goto();
+    await ui.openAdd();
+    await ui.brand.pressSequentially('ell');
+    await ui.brandOptions.filter({ hasText: 'Honeywell' }).click();
+    await expect(ui.brand).toHaveValue('Honeywell');
+    await expect(ui.brand).toBeFocused();
+    await expect(ui.brandList).toBeHidden();
+  });
+
+  test('Esc closes the list and removes the added letters; a second Esc closes the dialog', async ({
+    page,
+    ui,
+  }) => {
+    await ui.goto();
+    await ui.openAdd();
+    await ui.brand.pressSequentially('len');
+    await page.keyboard.press('Escape');
+    await expect(ui.brandList).toBeHidden();
+    expect(await ui.brandText()).toEqual({ value: 'len', added: '' });
+    await expect(ui.dialog).toBeVisible();
+
+    await page.keyboard.press('Escape');
+    await expect(ui.dialog).toBeHidden();
+  });
+
+  test('keeps a brand that is not in the list', async ({ ui, writes }) => {
+    await ui.goto();
+    await ui.openAdd();
+    await ui.fillForm({ ...LAPTOP, brand: undefined });
+    await ui.brand.pressSequentially('acme');
+    expect(await ui.brandText()).toEqual({ value: 'acme', added: '' });
+    await expect(ui.brandList).toBeHidden();
+    await ui.save.click();
+    await expect(ui.dialog).toBeHidden();
+    expect(writes.map((w) => w.body)).toEqual([{ ...LAPTOP, brand: 'acme' }]);
+  });
+});
+
 test.describe('checks before saving', () => {
   test('blocks an empty form and points to each problem', async ({
     page,

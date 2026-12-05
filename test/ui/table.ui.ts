@@ -40,7 +40,8 @@ test('has the title, the heading and the table columns', async ({
 });
 
 test('shows "Loading…" until the assets arrive', async ({ page, ui }) => {
-  const held = await holdRequests(page, '**/api/assets', 'GET');
+  // The page asks for one page of assets: /api/assets?page=1&pageSize=10.
+  const held = await holdRequests(page, '**/api/assets?*', 'GET');
   await page.goto('/');
   await expect(ui.tableRows).toHaveText(['Loading…']);
   held.release();
@@ -109,7 +110,7 @@ test('shows an error when the assets cannot be loaded', async ({
   page,
   ui,
 }) => {
-  await page.route('**/api/assets', (route) =>
+  await page.route('**/api/assets?*', (route) =>
     route.fulfill({
       status: 500,
       json: { statusCode: 500, message: 'Database is locked' },
@@ -126,7 +127,7 @@ test('shows an error when the server cannot be reached', async ({
   page,
   ui,
 }) => {
-  await page.route('**/api/assets', (route) => route.abort('failed'));
+  await page.route('**/api/assets?*', (route) => route.abort('failed'));
   await page.goto('/');
   // The rest of the message is the browser's own, and differs between browsers.
   await expect(ui.pageError).toHaveText(/^Could not load assets\. \S/);
