@@ -1,7 +1,7 @@
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { getRepositoryToken } from '@nestjs/typeorm';
 import request from 'supertest';
-import { DataSource, Repository } from 'typeorm';
+import { DataSource, Repository, UpdateQueryBuilder } from 'typeorm';
 import { vi } from 'vitest';
 import { Asset } from '../src/assets/entities/asset.entity.js';
 import { createTestApp } from './create-test-app.js';
@@ -348,6 +348,155 @@ describe('Assets (e2e)', () => {
       }
       expect((await http().get(url).expect(200)).body.version).toBe(1);
 
+      await removeAsset(assetId);
+    });
+  });
+
+  // Another request deletes the category or holder just before the asset's
+  // INSERT or UPDATE runs: after every earlier step of the save. The write
+  // checks them in the same statement, so it saves nothing, and the answer
+  // names what was deleted.
+  describe('a category or holder deleted during a save', () => {
+    const repo = () => app.get<Repository<Asset>>(getRepositoryToken(Asset));
+
+    /** Runs `first` just before the INSERT of the next created asset. */
+    const beforeInsert = (first: () => Promise<unknown>) => {
+      const insert = repo().query.bind(repo());
+      return vi
+        .spyOn(repo(), 'query')
+        .mockImplementationOnce(async (sql: string, values?: unknown[]) => {
+          await first();
+          return insert(sql, values);
+        });
+    };
+
+    /** Runs `first` just before the next UPDATE of an asset. */
+    const beforeUpdate = (first: () => Promise<unknown>) => {
+      // The original, kept to be called on the builder (`this`) below.
+      // eslint-disable-next-line @typescript-eslint/unbound-method
+      const execute = UpdateQueryBuilder.prototype.execute;
+      return vi
+        .spyOn(UpdateQueryBuilder.prototype, 'execute')
+        .mockImplementationOnce(async function (
+          this: UpdateQueryBuilder<Asset>,
+        ) {
+          await first();
+          return execute.call(this);
+        });
+    };
+
+    const newEmployee = async (name: string) =>
+      (await http().post('/api/employees').send({ name }).expect(201)).body
+        .employeeId as number;
+    const newCategory = async (name: string) =>
+      (await http().post('/api/categories').send({ name }).expect(201)).body
+        .categoryId as number;
+    const countSerial = async (serialNumber: string) =>
+      (
+        await app
+          .get(DataSource)
+          .query('SELECT 1 FROM assets WHERE serialNumber = ?', [serialNumber])
+      ).length as number;
+
+    it('does not create an asset whose employee was just deleted', async () => {
+      const employeeId = await newEmployee('Leaving Today');
+      const spy = beforeInsert(() =>
+        http().delete(`/api/employees/${employeeId}`).expect(204),
+      );
+      try {
+        const res = await http()
+          .post('/api/assets')
+          .send(
+            newAsset({
+              serialNumber: 'SN-RACE-1',
+              holderType: 'employee',
+              holderId: employeeId,
+            }),
+          )
+          .expect(400);
+        expect(res.body.message).toBe(
+          'Employee Leaving Today has been deleted',
+        );
+        expect(spy).toHaveBeenCalled();
+      } finally {
+        spy.mockRestore();
+      }
+      expect(await countSerial('SN-RACE-1')).toBe(0);
+    });
+
+    it('does not create an asset whose category was just deleted', async () => {
+      const categoryId = await newCategory('Scanner');
+      const spy = beforeInsert(() =>
+        http().delete(`/api/categories/${categoryId}`).expect(204),
+      );
+      try {
+        const res = await http()
+          .post('/api/assets')
+          .send(newAsset({ serialNumber: 'SN-RACE-2', categoryId }))
+          .expect(400);
+        expect(res.body.message).toBe('Category Scanner has been deleted');
+      } finally {
+        spy.mockRestore();
+      }
+      expect(await countSerial('SN-RACE-2')).toBe(0);
+    });
+
+    it('does not move an asset to an employee who was just deleted', async () => {
+      const employeeId = await newEmployee('Leaving Tomorrow');
+      const { assetId } = await createAsset({ serialNumber: 'SN-RACE-3' });
+      const before = await rawRow(assetId);
+      const spy = beforeUpdate(() =>
+        http().delete(`/api/employees/${employeeId}`).expect(204),
+      );
+      try {
+        const res = await http()
+          .patch(`/api/assets/${assetId}`)
+          .send({ holderType: 'employee', holderId: employeeId, version: 1 })
+          .expect(400);
+        expect(res.body.message).toBe(
+          'Employee Leaving Tomorrow has been deleted',
+        );
+        expect(spy).toHaveBeenCalled();
+      } finally {
+        spy.mockRestore();
+      }
+      // Not moved, and still at version 1.
+      expect(await rawRow(assetId)).toEqual(before);
+      await http()
+        .get(`/api/assets/${assetId}`)
+        .expect(200)
+        .expect((r) =>
+          expect(r.body).toMatchObject({ holderType: 'location', version: 1 }),
+        );
+      await removeAsset(assetId);
+    });
+
+    it('does not give an asset a category that was just deleted, or one that does not exist', async () => {
+      const categoryId = await newCategory('Projector');
+      const { assetId } = await createAsset({ serialNumber: 'SN-RACE-4' });
+      const spy = beforeUpdate(() =>
+        http().delete(`/api/categories/${categoryId}`).expect(204),
+      );
+      try {
+        const res = await http()
+          .patch(`/api/assets/${assetId}`)
+          .send({ categoryId, version: 1 })
+          .expect(400);
+        expect(res.body.message).toBe('Category Projector has been deleted');
+      } finally {
+        spy.mockRestore();
+      }
+      const unknown = await http()
+        .patch(`/api/assets/${assetId}`)
+        .send({ categoryId: 9999, version: 1 })
+        .expect(400);
+      expect(unknown.body.message).toBe('Category 9999 does not exist');
+      await http()
+        .get(`/api/assets/${assetId}`)
+        .expect(200)
+        .expect((r) =>
+          expect(r.body).toMatchObject({ categoryId: LAPTOP, version: 1 }),
+        );
       await removeAsset(assetId);
     });
   });

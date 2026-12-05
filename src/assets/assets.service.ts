@@ -24,6 +24,27 @@ import {
 import { UpdateAssetDto } from './dto/update-asset.dto.js';
 import { Asset, HolderType } from './entities/asset.entity.js';
 
+/**
+ * The table each kind of holder is in, for the guarded writes below. Names
+ * come from here, never from the request.
+ */
+const HOLDER_TABLES = {
+  [HolderType.Employee]: { table: 'employees', id: 'employeeId' },
+  [HolderType.Location]: { table: 'locations', id: 'locationId' },
+} as const;
+
+/**
+ * SQL that is true while the row `id` = `placeholder` of `table` exists and
+ * is not deleted: the condition a guarded INSERT or UPDATE writes under.
+ */
+function existsAndNotDeleted(
+  table: string,
+  id: string,
+  placeholder: string,
+): string {
+  return `EXISTS (SELECT 1 FROM "${table}" WHERE "${table}"."${id}" = ${placeholder} AND "${table}"."deletedAt" IS NULL)`;
+}
+
 type AssetChanges = Partial<
   Pick<
     Asset,
@@ -53,26 +74,40 @@ export class AssetsService {
     if (await this.assets.existsBy({ serialNumber: dto.serialNumber })) {
       throw this.duplicateSerialNumber(dto.serialNumber);
     }
-    await this.getCategoryOrFail(dto.categoryId);
-    await this.checkHolder(dto.holderType, dto.holderId);
 
-    let assetId: number;
+    // One INSERT ... SELECT ... WHERE: the row goes in only while its category
+    // and its holder exist and are not deleted, checked by the same statement.
+    // A delete of either is one guarded statement too, refused while an asset
+    // uses it, so whichever comes first wins and the other is refused: no
+    // asset can point to a deleted category or holder. TypeORM's insert()
+    // takes no WHERE, so this one is SQL.
+    const holder = HOLDER_TABLES[dto.holderType];
+    let rows: Pick<Asset, 'assetId'>[];
     try {
-      const result = await this.assets.insert({
-        serialNumber: dto.serialNumber,
-        categoryId: dto.categoryId,
-        description: dto.description ?? null,
-        brand: dto.brand,
-        holderType: dto.holderType,
-        holderId: dto.holderId,
-      });
-      assetId = (result.identifiers[0] as Pick<Asset, 'assetId'>).assetId;
+      rows = await this.assets.query(
+        `INSERT INTO "assets" ("serialNumber", "categoryId", "description", "brand", "holderType", "holderId")
+         SELECT ?, ?, ?, ?, ?, ?
+         WHERE ${existsAndNotDeleted('categories', 'categoryId', '?')}
+           AND ${existsAndNotDeleted(holder.table, holder.id, '?')}
+         RETURNING "assetId"`,
+        [
+          dto.serialNumber,
+          dto.categoryId,
+          dto.description ?? null,
+          dto.brand,
+          dto.holderType,
+          dto.holderId,
+          dto.categoryId,
+          dto.holderId,
+        ],
+      );
     } catch (error) {
       throw this.mapDatabaseError(error, dto);
     }
+    if (rows.length === 0) throw await this.referenceProblem(dto);
     // Read it back so the response includes the category, the holder's name
     // and the timestamps.
-    return this.findOne(assetId);
+    return this.findOne(rows[0].assetId);
   }
 
   findAll(): Promise<Asset[]> {
@@ -146,34 +181,41 @@ export class AssetsService {
     ) {
       throw this.duplicateSerialNumber(changes.serialNumber);
     }
-    if (changes.categoryId !== undefined) {
-      await this.getCategoryOrFail(changes.categoryId);
-    }
-    if (changes.holderType !== undefined && changes.holderId !== undefined) {
-      await this.checkHolder(changes.holderType, changes.holderId);
-    }
     if (Object.keys(changes).length === 0) return asset;
 
-    // One UPDATE ... WHERE assetId AND version AND not deleted. The version in
-    // the WHERE catches a change that lands between the check above and this
-    // statement; TypeORM also sets version = version + 1 and updatedAt.
-    // (Not save() on the loaded entity: save() would let the old eager-loaded
-    // `category` override the new categoryId.)
-    try {
-      const result = await this.assets.update(
-        { assetId, version: dto.version, deletedAt: IsNull() },
-        changes,
+    // One UPDATE ... WHERE assetId AND version AND not deleted, and, when the
+    // category or the holder changes, while the new one exists and is not
+    // deleted, as in create(). The version in the WHERE catches a change that
+    // lands between the check above and this statement; TypeORM also sets
+    // version = version + 1 and updatedAt. (Not save() on the loaded entity:
+    // save() would let the old eager-loaded `category` override the new
+    // categoryId.)
+    const update = this.assets
+      .createQueryBuilder()
+      .update()
+      .set(changes)
+      .where({ assetId, version: dto.version, deletedAt: IsNull() });
+    if (changes.categoryId !== undefined) {
+      update.andWhere(
+        existsAndNotDeleted('categories', 'categoryId', ':newCategoryId'),
+        { newCategoryId: changes.categoryId },
       );
-      if (!result.affected) {
-        throw await this.versionConflictOrNotFound(
-          'update',
-          assetId,
-          dto.version,
-        );
-      }
+    }
+    if (changes.holderType !== undefined && changes.holderId !== undefined) {
+      const holder = HOLDER_TABLES[changes.holderType];
+      update.andWhere(
+        existsAndNotDeleted(holder.table, holder.id, ':newHolderId'),
+        { newHolderId: changes.holderId },
+      );
+    }
+    let affected: number | undefined;
+    try {
+      affected = (await update.execute()).affected;
     } catch (error) {
       throw this.mapDatabaseError(error, changes);
     }
+    if (!affected)
+      throw await this.updateProblem(assetId, dto.version, changes);
     return this.findOne(assetId);
   }
 
@@ -214,7 +256,30 @@ export class AssetsService {
   }
 
   /**
-   * After a guarded UPDATE matched no row: is the asset gone (404), or at
+   * After the guarded UPDATE in update() matched no row: is the asset gone
+   * (404), at another version (409), or is its new category or holder
+   * missing or deleted (400)?
+   */
+  private async updateProblem(
+    assetId: number,
+    sentVersion: number,
+    changes: AssetChanges,
+  ): Promise<HttpException> {
+    const current = await this.assets.findOneBy({ assetId });
+    if (!current) return new NotFoundException(`Asset ${assetId} not found`);
+    if (current.version !== sentVersion) {
+      return this.versionConflict(
+        'update',
+        assetId,
+        sentVersion,
+        current.version,
+      );
+    }
+    return this.referenceProblem(changes);
+  }
+
+  /**
+   * After a guarded delete matched no row: is the asset gone (404), or at
    * another version (409)?
    */
   private async versionConflictOrNotFound(
@@ -229,39 +294,65 @@ export class AssetsService {
   }
 
   /**
-   * 400, not 404: the bad value is in the request body, not the URL. A
-   * deleted category is named, since the client may still be showing it.
+   * A guarded INSERT or UPDATE wrote nothing although the asset was fine: its
+   * category or its holder is missing or deleted. Says which, by reading
+   * them again.
    */
-  private async getCategoryOrFail(categoryId: number): Promise<Category> {
+  private async referenceProblem(
+    changes: AssetChanges,
+  ): Promise<HttpException> {
+    if (changes.categoryId !== undefined) {
+      const problem = await this.categoryProblem(changes.categoryId);
+      if (problem) return problem;
+    }
+    if (changes.holderType !== undefined && changes.holderId !== undefined) {
+      const problem = await this.holderProblem(
+        changes.holderType,
+        changes.holderId,
+      );
+      if (problem) return problem;
+    }
+    // Both are fine when read again. Nothing brings a deleted row back, so
+    // this should not happen; if it does, the client can simply retry.
+    return new ConflictException(
+      'The category or holder changed while the asset was being saved. Try again.',
+    );
+  }
+
+  /**
+   * Why the category cannot be used, or null when it can. 400, not 404: the
+   * bad value is in the request body, not the URL. A deleted category is
+   * named, since the client may still be showing it.
+   */
+  private async categoryProblem(
+    categoryId: number,
+  ): Promise<BadRequestException | null> {
     const category = await this.categories.findOne({
       select: { categoryId: true, name: true, deletedAt: true },
       where: { categoryId },
       withDeleted: true,
     });
     if (!category) {
-      throw new BadRequestException(`Category ${categoryId} does not exist`);
+      return new BadRequestException(`Category ${categoryId} does not exist`);
     }
     if (category.deletedAt) {
-      throw new BadRequestException(
+      return new BadRequestException(
         `Category ${category.name} has been deleted`,
       );
     }
-    return category;
+    return null;
   }
 
   /**
-   * The holder must be a location or employee that is not deleted: 400, as
-   * for the category. holderId can point to either table, so the database
-   * has no foreign key for it, and this check is what keeps it valid.
-   *
-   * It is a check before the write, as for the category: a request that
-   * deletes the holder at the same moment can still get in between, and the
-   * asset then keeps its deleted holder until it is moved.
+   * Why the holder cannot be used, or null when it can: it must be a location
+   * or employee that is not deleted (400, as for the category). holderId can
+   * point to either table, so the database has no foreign key for it; the
+   * guarded writes above are what keep it valid.
    */
-  private async checkHolder(
+  private async holderProblem(
     holderType: HolderType,
     holderId: number,
-  ): Promise<void> {
+  ): Promise<BadRequestException | null> {
     let found: { name: string; deleted: boolean } | null;
     let noun: string;
     if (holderType === HolderType.Employee) {
@@ -288,11 +379,12 @@ export class AssetsService {
       };
     }
     if (!found) {
-      throw new BadRequestException(`${noun} ${holderId} does not exist`);
+      return new BadRequestException(`${noun} ${holderId} does not exist`);
     }
     if (found.deleted) {
-      throw new BadRequestException(`${noun} ${found.name} has been deleted`);
+      return new BadRequestException(`${noun} ${found.name} has been deleted`);
     }
+    return null;
   }
 
   private duplicateSerialNumber(serialNumber: string): ConflictException {
