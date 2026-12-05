@@ -108,7 +108,7 @@ describe('Assets (e2e)', () => {
       categoryId: LAPTOP,
       category: { categoryId: LAPTOP, name: 'Laptop' },
       description: 'Latitude 7440',
-      brand: 'Dell',
+      brand: 'DELL', // sent as Dell: stored in upper case
       holderType: 'location',
       holderId: floor2,
       holderName: 'HQ Floor 2',
@@ -144,7 +144,7 @@ describe('Assets (e2e)', () => {
       serialNumber: 'SN-001',
       categoryId: LAPTOP,
       description: 'Latitude 7440',
-      brand: 'Dell',
+      brand: 'DELL',
       holderType: 'location',
       holderId: warehouse,
       holderName: 'Warehouse',
@@ -474,7 +474,7 @@ describe('Assets (e2e)', () => {
         .patch(url)
         .send({ brand: 'Lenovo', version: 2 })
         .expect(200);
-      expect(retried.body).toMatchObject({ brand: 'Lenovo', version: 3 });
+      expect(retried.body).toMatchObject({ brand: 'LENOVO', version: 3 });
 
       await removeAsset(assetId);
     });

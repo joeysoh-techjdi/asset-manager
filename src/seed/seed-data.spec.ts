@@ -48,6 +48,7 @@ describe('generateAssets', () => {
       expect(DEFAULT_IDS).toContain(asset.categoryId);
       for (const field of ['serialNumber', 'brand'] as const) {
         expect(asset[field].trim()).toBe(asset[field]);
+        expect(asset[field].toUpperCase()).toBe(asset[field]);
         expect(asset[field].length).toBeGreaterThan(0);
         expect(asset[field].length).toBeLessThanOrEqual(100);
       }
@@ -152,5 +153,10 @@ describe('newSerialNumber', () => {
     expect(newSerialNumber('Unknown', seededRandom(9))).toMatch(
       /^[A-Z0-9]{10}$/,
     );
+  });
+
+  it('finds the style of a brand in upper case, as assets store it', () => {
+    // The seed tries another serial number with the asset's brand: "BENQ".
+    expect(newSerialNumber('BENQ', seededRandom(7))).toMatch(/^ET[A-Z0-9]{8}$/);
   });
 });

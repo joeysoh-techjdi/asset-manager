@@ -66,7 +66,7 @@ test('lists every asset in ID order, with Edit and Delete on each row', async ({
       String(first.assetId),
       'SN-UI-1',
       'Laptop',
-      'Dell',
+      'DELL',
       'HQ Floor 2',
       'Latitude 7440',
     ],

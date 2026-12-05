@@ -471,11 +471,13 @@ function readForm() {
   // "location:2" or "employee:7"; empty when none is chosen.
   const [holderType, holderId] = fieldValue('holder').split(':');
   return {
-    serialNumber: fieldValue('serialNumber'),
+    // The API stores the serial number and the brand in upper case, so they
+    // are compared and sent that way: "dell" is no change from "DELL".
+    serialNumber: fieldValue('serialNumber').toUpperCase(),
     // The API takes numbers. Empty only when nothing is chosen, and then
     // validateForm() stops the save.
     categoryId: categoryId === '' ? null : Number(categoryId),
-    brand: fieldValue('brand'),
+    brand: fieldValue('brand').toUpperCase(),
     holderType: holderType || null,
     holderId: holderId === undefined ? null : Number(holderId),
     // An empty description is stored as null (and clears it when editing).

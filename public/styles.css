@@ -456,6 +456,14 @@ dialog h2 {
   color: var(--danger);
 }
 
+/* Saved in upper case (the API does it), so shown that way as they are typed,
+   suggestions included. Only the look: the value keeps what was typed. */
+#serialNumber,
+#brand,
+#brand-suggestions {
+  text-transform: uppercase;
+}
+
 /* A field's list of suggestions (autocomplete.js) opens under it, over the
    fields below. */
 .autocomplete {

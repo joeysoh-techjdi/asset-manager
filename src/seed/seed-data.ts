@@ -240,7 +240,8 @@ export function generateAssets(
     assets.push({
       serialNumber,
       categoryId: category.categoryId,
-      brand: model.brand,
+      // Stored in upper case, as the API stores it (the seed skips the DTO).
+      brand: model.brand.toUpperCase(),
       ...(onLoan
         ? {
             holderType: HolderType.Employee,
@@ -256,12 +257,23 @@ export function generateAssets(
   return assets;
 }
 
-/** A new serial number in the brand's style. */
+/** SERIAL_STYLES by brand in upper case, as assets store it ("BENQ"). */
+const SERIAL_STYLES_BY_BRAND = new Map(
+  Object.entries(SERIAL_STYLES).map(([brand, style]) => [
+    brand.toUpperCase(),
+    style,
+  ]),
+);
+
+/** A new serial number in the brand's style, whatever the brand's case. */
 export function newSerialNumber(
   brand: string,
   random: Random = Math.random,
 ): string {
-  const style = SERIAL_STYLES[brand] ?? { prefix: '', length: 10 };
+  const style = SERIAL_STYLES_BY_BRAND.get(brand.toUpperCase()) ?? {
+    prefix: '',
+    length: 10,
+  };
   let serial = style.prefix;
   for (let i = 0; i < style.length; i++) {
     serial += pick([...SERIAL_CHARACTERS], random);

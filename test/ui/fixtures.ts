@@ -138,7 +138,7 @@ export const EMPTY_ROW = 'No assets yet. Click Add new to add one.';
 export const LAPTOP = {
   serialNumber: 'SN-UI-1',
   categoryId: CATEGORY.Laptop,
-  brand: 'Dell',
+  brand: 'DELL', // the API stores serial numbers and brands in upper case
   ...at(HQ_FLOOR_2),
   description: 'Latitude 7440',
 } satisfies NewAsset;

@@ -330,7 +330,8 @@ test.describe('brand suggestions', () => {
     await expect(ui.brandList).toBeHidden();
     await ui.save.click();
     await expect(ui.dialog).toBeHidden();
-    expect(writes.map((w) => w.body)).toEqual([{ ...LAPTOP, brand: 'Lenovo' }]);
+    // Sent in upper case, as the API stores it.
+    expect(writes.map((w) => w.body)).toEqual([{ ...LAPTOP, brand: 'LENOVO' }]);
   });
 
   test('Enter saves the completed brand, in its own spelling', async ({
@@ -347,7 +348,7 @@ test.describe('brand suggestions', () => {
     await page.keyboard.press('Enter');
     await expect(ui.dialog).toBeHidden();
     expect(writes.map((w) => w.body)).toEqual([
-      { ...LAPTOP, brand: 'Samsung' },
+      { ...LAPTOP, brand: 'SAMSUNG' },
     ]);
   });
 
@@ -418,7 +419,7 @@ test.describe('brand suggestions', () => {
     await expect(ui.brandList).toBeHidden();
     await ui.save.click();
     await expect(ui.dialog).toBeHidden();
-    expect(writes.map((w) => w.body)).toEqual([{ ...LAPTOP, brand: 'acme' }]);
+    expect(writes.map((w) => w.body)).toEqual([{ ...LAPTOP, brand: 'ACME' }]);
   });
 });
 
@@ -549,13 +550,17 @@ test.describe('checks before saving', () => {
 });
 
 test.describe('saving', () => {
-  test('saves trimmed values and adds the row', async ({ api, ui, writes }) => {
+  test('saves trimmed values, the serial number and brand in upper case, and adds the row', async ({
+    api,
+    ui,
+    writes,
+  }) => {
     await ui.goto();
     await ui.openAdd();
     await ui.fillForm({
-      serialNumber: '  SN-UI-1 ',
+      serialNumber: '  sn-ui-1 ',
       categoryId: CATEGORY.Laptop,
-      brand: ' Dell',
+      brand: ' dell',
       ...at(HQ_FLOOR_2),
       description: '  Latitude 7440 ',
     });

@@ -7,11 +7,17 @@ import {
   MaxLength,
   Min,
 } from 'class-validator';
+import { TrimToNull, TrimUpperCase } from '../../common/text.js';
 import { HolderType } from '../entities/asset.entity.js';
 
 /** `assetId`, `category` and `holderName` are deliberately not accepted. */
 export class CreateAssetDto {
-  /** @example 'SN-001' */
+  /**
+   * Trimmed and stored in upper case ("sn-001" is saved as "SN-001"). Unique
+   * among assets that are not deleted.
+   * @example 'SN-001'
+   */
+  @TrimUpperCase()
   @IsString()
   @IsNotEmpty()
   @MaxLength(100)
@@ -26,15 +32,20 @@ export class CreateAssetDto {
   categoryId: number;
 
   /**
-   * Optional. Send `null` to clear it.
+   * Optional and trimmed. Send `null` to clear it; a blank one clears it too.
    * @example 'Latitude 7440'
    */
+  @TrimToNull()
   @IsOptional()
   @IsString()
   @MaxLength(500)
   description?: string | null;
 
-  /** @example 'Dell' */
+  /**
+   * Trimmed and stored in upper case ("Dell" is saved as "DELL").
+   * @example 'DELL'
+   */
+  @TrimUpperCase()
   @IsString()
   @IsNotEmpty()
   @MaxLength(100)

@@ -31,7 +31,7 @@ test.describe('opening', () => {
     await expect(ui.serialNumber).toHaveValue('SN-UI-1');
     await expect(ui.category).toHaveValue(String(CATEGORY.Laptop));
     await expect(ui.category.locator('option:checked')).toHaveText('Laptop');
-    await expect(ui.brand).toHaveValue('Dell');
+    await expect(ui.brand).toHaveValue('DELL');
     await expect(ui.holder).toHaveValue(holderValue(at(HQ_FLOOR_2)));
     await expect(ui.holder.locator('option:checked')).toHaveText('HQ Floor 2');
     await expect(ui.description).toHaveValue('Latitude 7440');
@@ -84,6 +84,8 @@ test('keeps Save off until a field really changes', async ({
 
   await ui.brand.fill('Dell  ');
   await expect(ui.save, 'a trailing space is not a change').toBeDisabled();
+  await ui.brand.fill('dell');
+  await expect(ui.save, 'saved in upper case: not a change').toBeDisabled();
   await ui.brand.fill('HP');
   await expect(ui.save).toBeEnabled();
   await expect(ui.save).toHaveAttribute('title', '');
@@ -182,10 +184,10 @@ test.describe('saving', () => {
     await ui.brand.fill('Brand 1');
     await ui.save.click();
     await expect(ui.dialog).toBeHidden();
-    await expect.poll(async () => (await ui.rows())[0][3]).toBe('Brand 1');
+    await expect.poll(async () => (await ui.rows())[0][3]).toBe('BRAND 1');
 
     await ui.openEdit('SN-UI-1');
-    await expect(ui.brand).toHaveValue('Brand 1');
+    await expect(ui.brand).toHaveValue('BRAND 1');
     await ui.brand.fill('Brand 2');
     await ui.save.click();
     await expect(ui.dialog).toBeHidden();
@@ -195,7 +197,7 @@ test.describe('saving', () => {
       asset.version + 1,
     ]);
     expect(await api.asset(asset.assetId)).toMatchObject({
-      brand: 'Brand 2',
+      brand: 'BRAND 2',
       version: asset.version + 2,
     });
   });
@@ -240,7 +242,7 @@ test.describe('saving', () => {
     await expect(ui.dialog).toBeHidden();
 
     await ui.openEdit('SN-UI-1');
-    await expect(ui.brand).toHaveValue('Dell');
+    await expect(ui.brand).toHaveValue('DELL');
     await ui.holder.selectOption({ label: 'HQ Floor 3' });
     await page.keyboard.press('Escape');
     await expect(ui.dialog).toBeHidden();
@@ -273,23 +275,23 @@ test.describe('changes by someone else', () => {
     });
     // The table is refreshed behind the dialog; the other change is kept.
     await ui.expectRows([rowOf(other)]);
-    expect((await api.asset(asset.assetId)).brand).toBe('Changed elsewhere');
+    expect((await api.asset(asset.assetId)).brand).toBe('CHANGED ELSEWHERE');
     await ui.shot('edit-version-conflict');
     await ui.cancel.click();
 
     // Opened again: the latest version, and the save goes through.
     await ui.openEdit('SN-UI-1');
-    await expect(ui.brand).toHaveValue('Changed elsewhere');
+    await expect(ui.brand).toHaveValue('CHANGED ELSEWHERE');
     await expect(ui.formError).toBeHidden();
     await ui.brand.fill('My change');
     await ui.save.click();
     await expect(ui.dialog).toBeHidden();
     expect(writes.at(-1)).toEqual({
       call: `PATCH /api/assets/${asset.assetId}`,
-      body: { ...LAPTOP, brand: 'My change', version: other.version },
+      body: { ...LAPTOP, brand: 'MY CHANGE', version: other.version },
     });
     expect(await api.asset(asset.assetId)).toMatchObject({
-      brand: 'My change',
+      brand: 'MY CHANGE',
       version: other.version + 1,
     });
   });

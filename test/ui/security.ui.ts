@@ -11,10 +11,13 @@ import {
   type Api,
 } from './fixtures.js';
 
+// The serial number and brand are stored in upper case, so their markup is
+// too, and it comes back as sent. The description keeps its case, so it holds
+// the markup that would run by itself if it were ever added as HTML.
 const MARKUP = {
-  serialNumber: '<b>SN-1</b>',
-  brand: '<img src=x onerror="window.__xss=1">',
-  description: '<a href="#" onclick="window.__xss=1">link</a>',
+  serialNumber: '<B>SN-1</B>',
+  brand: '<A HREF="#">DELL</A>',
+  description: '<img src=x onerror="window.__xss=1">',
 };
 const CATEGORY_NAME = '<i>Laptop</i>';
 const LOCATION_NAME = '<script>window.__xss=1</script>';
